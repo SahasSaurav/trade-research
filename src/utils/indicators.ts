@@ -149,7 +149,6 @@ function relativeStrengthIndex(closes: number[], period = 14): number | null {
 	return 100 - 100 / (1 + averageGain / averageLoss);
 }
 
-/** ATR(14) with Wilder's smoothing over true range. */
 function averageTrueRange(bars: CleanBar[], period = 14): number | null {
 	if (bars.length <= period) return null;
 

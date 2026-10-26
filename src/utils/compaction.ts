@@ -4,16 +4,10 @@ import type { BackendProtocolV2, FileInfo } from "deepagents";
 /**
  * What the summarizer is told to keep.
  *
- * deepagents' default prompt asks for a "concise summary of the conversation",
- * which is right for a chat and wrong here: compaction happens *before* the
- * agent writes its structured artifact, so a figure the summary drops is a
- * figure the run can no longer report. The source URLs survive either way (the
- * skill records them), but the numbers they support do not — hence the rule to
- * carry figures verbatim instead of paraphrasing them, and the ban on rounding
- * or filling gaps.
- *
- * `{conversation}` is the middleware's placeholder; it replaces the token with
- * the evicted transcript and sends the result as one human message.
+ * Compaction runs before the structured artifact is written, so a figure the
+ * summary drops is a figure the run can no longer report. deepagents' "concise
+ * summary" is right for a chat and wrong here. `{conversation}` is the
+ * middleware's placeholder for the evicted transcript.
  */
 const COMPACTION_SUMMARY_PROMPT = `You are compacting the transcript of an equity-research run so the agent can finish the job without the evicted turns. The agent will write its structured answer from what survives here, so a figure you drop is a figure it can no longer report.
 
@@ -44,15 +38,10 @@ const info = (entry: HistoryEntry): FileInfo => ({
 /**
  * The offloaded conversation, stored as rows instead of files.
  *
- * The summarization middleware writes what it evicted through a backend, so a
- * store-backed history is a backend rather than a second writer. Only the
- * history path is ever used: this backend is passed to the middleware, never
- * mounted as an agent filesystem, so the listing and search methods exist to
- * satisfy the protocol rather than to serve a tool.
- *
- * A missing document is an error, not empty content: the middleware appends by
- * reading the previous document first, and an empty read would silently start
- * the history over.
+ * This backend is passed to the summarization middleware, never mounted as an
+ * agent filesystem, so listing and search exist to satisfy the protocol. A
+ * missing document is an error, not empty content: the middleware appends by
+ * reading the previous document first.
  */
 function createHistoryBackend(
 	history: ContextStore["history"],

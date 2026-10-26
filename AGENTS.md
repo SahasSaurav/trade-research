@@ -47,8 +47,8 @@ Invariants the pipeline depends on — do not break these:
   as authoritative. Tables we own carry `id`, `created_at`, `updated_at`,
   `deleted_at`, and deletes are tombstones.
 
-All other conventions — tooling, code/comment style, determinism, failure
-handling, and deep-agent preferences — live in [prefrence.md](prefrence.md).
+All other conventions — tooling, code/comment style, determinism and failure
+handling — live in [prefrence.md](prefrence.md).
 
 ## The agents
 
@@ -66,71 +66,45 @@ handling, and deep-agent preferences — live in [prefrence.md](prefrence.md).
 | **decision**     | `src/agents/decision/`                           | `createAgent`                    | none                                                                                                      | Call + fair value + execution plan             |
 | **summary**      | `src/agents/summary/`                            | `createAgent`                    | none                                                                                                      | Prose analyst note                             |
 
-### Deep agents vs shallow agents
+### Deep vs. shallow
 
-Eleven agents are built one of two ways. The split is deliberate: a deep agent is
-used only where planning (and sometimes delegating) inside a node earns its
-overhead; everything else is a **shallow agent** — a plain single-pass
-`createAgent`.
-
-**Deep agents — 5** (`createDeepAgent`): reason, plan and optionally dispatch
-subagents within the node.
-
-| Agent        | Built as   | Inside the node                                                                                             |
-| ------------ | ---------- | ----------------------------------------------------------------------------------------------------------- |
-| `financials` | deep agent | reference search + `open_url` + `compute_valuation_multiples` + Yahoo quote/fundamentals/statements/insider |
-| `analyst`    | deep agent | reference search + `open_url` + Yahoo consensus                                                             |
-| `market`     | deep agent | reference search + `open_url` + Yahoo quote/technicals                                                      |
-| `sentiment`  | deep agent | orchestrator — dispatches `news-sentiment`, `geopolitical`                                                  |
-| `debate`     | deep agent | orchestrator — dispatches `bull`, then `bear`                                                               |
-
-**Shallow agents — 6** (plain `createAgent`): one pass, no planner.
-
-| Agent            | Built as                       | Tools                    |
-| ---------------- | ------------------------------ | ------------------------ |
-| `decision`       | top-level node                 | none                     |
-| `summary`        | top-level node                 | none                     |
-| `news-sentiment` | native subagent of `sentiment` | news search + `open_url` |
-| `geopolitical`   | native subagent of `sentiment` | news search + `open_url` |
-| `bull`           | native subagent of `debate`    | none                     |
-| `bear`           | native subagent of `debate`    | none                     |
-
-The four subagents are shallow even though their orchestrators are deep: the
-`deepagents` `task` tool picks a subagent by name, and each is a self-contained
-`createAgent` runnable with its own prompt and schema. A shallow agent may still
-carry tools and a skill (`news-sentiment`, `geopolitical`); it simply has no
-deep-agent planner. See [ARCHITECTURE.md](ARCHITECTURE.md) for the deep-vs-plain
-rationale and [prefrence.md](prefrence.md) for the conversion rules.
+Five agents are deep (`createDeepAgent`): financials, analyst, market, sentiment
+and debate. They plan — and, for the two orchestrators, delegate — inside their
+node. The other six are shallow (`createAgent`): decision, summary, and the four
+native subagents (news-sentiment, geopolitical, bull, bear), which are
+self-contained runnables the orchestrator picks by name through the `task` tool.
+A shallow agent may still carry tools and a skill; it has no planner. Subagents
+have no model key of their own: they inherit their orchestrator's client.
 
 ### How an agent is built
 
 ```ts
 createDeepAgent({
 	model, // the branch's model: shared unless MODEL_<AGENT> overrides
-	tools: [search, computeValuationMultiples], // optional
+	tools: [search, computeValuationMultiples],
 	systemPrompt: FINANCIALS_SYSTEM_PROMPT,
 	responseFormat: toolStrategy(financialsSchema), // structured output
-	middleware: [compact], // explicit compaction; no todo tool
-	backend: new FilesystemBackend({ rootDir: REPO_ROOT, virtualMode: true }),
+	middleware: [
+		// read_file only: the skill is read by path, never scanned
+		createFilesystemMiddleware({
+			backend: files,
+			tools: SKILL_TOOLS,
+			permissions: SKILL_PERMISSIONS, // read-only inside the skill folder
+		}),
+		// explicit token trigger; the summary keeps every figure verbatim
+		createSummarizationMiddleware({ ...compaction }),
+	],
+	backend: files,
 	skills: [`${SKILL_DIR}/`], // this agent's one skill
-	permissions: SKILL_PERMISSIONS, // read-only inside the skill folder
 });
 ```
 
-- **Research agents** (financials, analyst, market) are standalone deep agents; the
-  sentiment orchestrator is a deep agent whose **native subagents** are
-  news-sentiment and geopolitical, and the debate orchestrator is a deep agent
-  whose native subagents are bull and bear. All four research branches run in
-  parallel and produce artifacts. `financials` is the merged valuation +
-  fundamentals agent: one pass over the same filings, with EPS recorded once.
-- **Shallow agents** (decision and summary, plus the four native subagents) are
-  plain `createAgent`: one pass, no planner. A deep agent adds nothing to the
-  decision or the summary, which only synthesize or narrate. Risk posture is part
-  of the bull/bear cases rather than separate agents.
 - **Nested subagents:** the sentiment and debate orchestrators delegate through
   the `deepagents` `task` tool. The sentiment model collects the sources and the
   score is recomputed deterministically; the debate model only collects the two
   cases (see [ARCHITECTURE.md](ARCHITECTURE.md#sentiment-orchestrator)).
+- **No todo middleware.** The procedure is fixed by the prompt and skill, so the
+  list only restated it while its schema rode along in every request.
 - **Prompt holds the contract, skill holds the procedure.** Every agent that does
   research (financials, analyst, market, and the news-sentiment and geopolitical
   subagents) keeps its role, scope, hard rules and guardrails in
@@ -141,26 +115,15 @@ createDeepAgent({
   equal the skill's frontmatter `name`. The sentiment and debate orchestrators have
   no skill: they only delegate, so their prompts are the whole contract.
 
-## Deep agents — adopted for research agents
+## Deep agents — when they are used
 
-`deepagents` / `createDeepAgent` is adopted **only where it earns its overhead**:
-financials, analyst, market, and the sentiment and debate orchestrators. The
-`StateGraph` still owns orchestration — deep agents only plan _within_ a node.
+`createDeepAgent` is adopted only where planning or delegation earns its
+overhead, and the `StateGraph` still owns orchestration — a deep agent only plans
+inside a node. It supports `responseFormat: toolStrategy(schema)`, so the
+structured-output contract holds.
 
-- `createDeepAgent` **does** support `responseFormat: toolStrategy(schema)`
-  (`SupportedResponseFormat` includes tool strategies), so the `structuredResponse`
-  contract holds.
-- The sentiment and debate orchestrators use **native subagents**
-  (`subagents: [...]`, dispatched by the `task` tool) instead of a hand-rolled
-  subgraph.
-- **The decision and summary agents stay plain `createAgent`** — no tools, single
-  pass; there is nothing to plan.
-- The whole benefit is **gated on model strength**. The default is small local
-  models (Ollama), where deep agents degrade — looping, misusing the planner,
-  emitting invalid structured output. Use a frontier model before trusting the
-  deep-agent branches.
-
-Adoption is staged and each step is independently revertible:
-`feat(analyst)` → `feat(sentiment)` → `feat(market)` → `feat(financials)` →
-`feat(debate)`. See
-[prefrence.md](prefrence.md) for the conversion rules.
+The benefit is gated on model strength: the default small local models loop,
+misuse the planner and emit invalid structured output, so use a frontier model
+before trusting these branches. Adoption was staged one agent per commit
+(`analyst` → `sentiment` → `market` → `financials` → `debate`), each
+independently revertible.

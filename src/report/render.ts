@@ -224,8 +224,6 @@ function renderSummary(
 				const label = match[1].toUpperCase();
 				const known = label.toLowerCase() as Recommendation;
 				const background = RECOMMENDATION_BACKGROUND[known] ?? "bgYellow";
-				// Reversed badge: the background is set first, then the label is
-				// bolded on top of it, and the reset closes the whole thing.
 				blank();
 				out.push(
 					color
@@ -334,9 +332,6 @@ type ReportInput = {
 
 const money = (value: number) => `$${value.toFixed(2)}`;
 
-/**
- * Aligns a block of "label  value" lines on the label column.
- */
 function align(
 	rows: [string, string][],
 	width: number,

@@ -1,25 +1,11 @@
 /**
  * A bounded, expiring cache for page content fetched off the web.
  *
- * The four research branches overlap: the financials agent, the analyst and the
- * market agent all end up on the same Yahoo quote page or the same
- * investor-relations page, and the news and geopolitical subagents read the
- * same story from different feeds. Each of those reads is billed, and each
- * result is re-sent to the model on every later call. The same page read three
- * times therefore costs three fetches and three copies of the same text.
- *
- * The cache lives as long as the tool that owns it, and the workflow builds one
- * page reader for every branch — so a page one branch reads is free for the
- * others. That sharing is the whole saving: a cache per call would never hit.
- *
- * Entries expire, because a page's content changes: a quote page cached an hour
- * ago is not the page a reader would see now. The TTL is long enough to cover
- * one run and short enough that a long-lived process does not serve stale
- * pages. The size is bounded too, because a page is tens of kilobytes.
- *
- * Failures are the caller's problem, not the cache's. This type stores whatever
- * it is given; the extract tool deliberately stores only successful reads, so a
- * transient error never becomes a permanent one for the length of the TTL.
+ * The four research branches overlap on the same pages, and every read is both
+ * billed and re-sent on later model calls, so one reader is shared by all of
+ * them. Entries expire because a quote page changes; the size is bounded because
+ * a page is tens of kilobytes. Failures are the caller's problem: the extract
+ * tool stores only successful reads, so an error never becomes permanent.
  */
 
 const DEFAULT_MAX_ENTRIES = 64;

@@ -13,17 +13,12 @@ const startedAt = Date.now();
 const runId = randomUUID();
 const { workflow, store, checkpoints, runMeta } = await createWorkflow();
 
-// A run resumes on its ticker and its day, so a crash mid-way is picked up by
-// the next invocation instead of re-paying every node that already completed.
-// With no store there is nothing to resume from, so the thread is a fresh uuid
-// and the run starts clean, exactly as it did before the store existed.
+// Resume on ticker + day; without checkpoints there is nothing to resume.
 const threadId = checkpoints ? checkpointThreadId(ticker) : runId;
 const runConfig = { configurable: { thread_id: threadId } };
 
-// A thread with pending nodes is a run that died mid-way. Continuing it means
-// passing no input — an input would start a new turn and re-run the whole
-// graph — and starting from its saved values, so the branches it already
-// finished are still in the report.
+// Pending nodes mean a run died mid-way: continue it with no input, so the
+// branches it already finished stay in the report.
 const saved = await workflow.getState(runConfig);
 const resumeAt = saved.next ?? [];
 const resuming = resumeAt.length > 0;
@@ -31,17 +26,13 @@ const resuming = resumeAt.length > 0;
 if (resuming) {
 	console.log(`▸ resuming ${ticker} at ${resumeAt.join(", ")}`);
 } else if (checkpoints) {
-	// No pending nodes means there is nothing to resume. Any thread still on
-	// disk already reached END (the process died between the report and the
-	// cleanup below), and its per-run counters would otherwise leak into this
-	// run — a spent analyst budget would silently disable repair.
+	// A thread at END has nothing to resume, and its per-run counters would leak
+	// into this run — a spent analyst budget would silently disable repair.
 	await checkpoints.saver.deleteThread(threadId);
 }
 
-// Streamed rather than invoked so each node reports as it finishes: a run
-// takes minutes, and a silent wait gives no way to tell a slow node from a
-// stuck one. The per-node updates are merged by hand because the stream
-// yields partial state, not the final state that invoke would return.
+// Streamed so each node reports as it finishes; the updates are merged by hand
+// because the stream yields partial state.
 const stream = await workflow.stream(resuming ? null : { ticker }, {
 	...runConfig,
 	streamMode: "updates",
@@ -55,9 +46,7 @@ for await (const event of stream) {
 	}
 }
 
-// The summary prose is written by a model and can drift from the
-// structured decision, so both are rendered from the artifacts
-// rather than trusting the prose to carry the call.
+// Render the call from the artifacts, not from the model-written prose.
 const report = generateReport({
 	ticker,
 	tickerValidation: state.tickerValidation,
@@ -69,9 +58,8 @@ const report = generateReport({
 console.log(report);
 
 if (store) {
-	// Written after the report, because the report is the product and the
-	// record is the receipt: a store that fails here must not swallow the
-	// answer the run just produced.
+	// The report is the product and the record is the receipt: a store failure
+	// here must not swallow the answer.
 	try {
 		store.recordRun({
 			id: runId,
@@ -98,9 +86,7 @@ if (store) {
 }
 
 if (checkpoints) {
-	// Checkpoints exist to resume a run, not to remember one: a finished run
-	// clears its thread so the next run of the same ticker starts clean rather
-	// than inheriting a graph that already reached END.
+	// A finished run clears its thread so the next one starts clean.
 	try {
 		await checkpoints.saver.deleteThread(threadId);
 	} finally {

@@ -9,44 +9,8 @@ catalogue live in [AGENTS.md](AGENTS.md); conventions in
 
 ## High-level flow
 
-The wider picture — the graph, the subagent delegation and a sequence view — is
-in [WORKFLOW.md](WORKFLOW.md); the same flow is rendered below.
-
-```mermaid
-flowchart TD
-    START([START]) --> tickerCheck["tickerCheck"]
-
-    tickerCheck -->|"invalid_ticker"| END([END])
-    tickerCheck -->|"running"| financialsAgent & analystAgent & sentimentAgent & marketAgent
-
-    subgraph research["research — run in parallel"]
-        direction LR
-        financialsAgent["financials"]
-        analystAgent["analyst"]
-        sentimentAgent["sentiment<br/>deep · native subagents"]
-        marketAgent["market"]
-    end
-
-    financialsAgent & analystAgent & sentimentAgent & marketAgent --> dataValidation["dataValidation"]
-
-    dataValidation -->|"repairable analyst issues, budget left"| analystRepair["analystRepair"]
-    analystRepair --> dataValidation
-    dataValidation -->|"pass"| debateAgent["debateAgent<br/>dispatches bull → bear"]
-    dataValidation -->|"no pass"| summaryAgent["summaryAgent"]
-
-    debateAgent --> decisionAgent["decisionAgent"]
-    decisionAgent --> summaryAgent
-    summaryAgent --> END
-
-    classDef deep fill:#e6f2ff,stroke:#1f6feb,color:#0b2540;
-    classDef plain fill:#f4f4f4,stroke:#888,color:#222;
-    classDef gate fill:#fff4d6,stroke:#b8860b,color:#3d2c00;
-    class financialsAgent,analystAgent,sentimentAgent,marketAgent,debateAgent deep;
-    class decisionAgent,summaryAgent,analystRepair plain;
-    class tickerCheck,dataValidation gate;
-```
-
-Edges (from `src/workflows/graph.ts`):
+The graph, the subagent delegation and a sequence view are in
+[WORKFLOW.md](WORKFLOW.md). Edges (from `src/workflows/graph.ts`):
 
 - `START → tickerCheck`
 - `tickerCheck` conditionally routes to `END` on `invalid_ticker`, else to the
@@ -461,24 +425,6 @@ artifacts, never trusting the summary prose to carry the recommendation.
   prod deps only, non-root, runs the compiled `dist/src/index.js`. No filesystem
   state by default: the checkpointer is an in-memory `MemorySaver`, and the
   optional context store needs a mounted volume to outlive the container.
-
-## Design decisions
-
-- **Explicit graph over dynamic orchestration.** Cross-agent control flow is fixed
-  and testable; deep agents plan _inside_ a node, they never own the graph. See
-  [AGENTS.md](AGENTS.md).
-- **Structured output is the contract.** Agents return schemas; nodes forward
-  `structuredResponse`. Nothing downstream parses prose.
-- **Determinism where it matters.** Valuation multiples and sentiment scoring are
-  computed in code, not by the model; the graph fixes each stage's slot, and the
-  debate orchestrator always sequences bull → bear.
-- **One owner per number and per level.** EPS lives with the financials agent; the
-  decision owns the call and its execution levels, so no two agents can disagree
-  about the same price.
-- **Debate is evidence, not a vote.** The bull/bear arguments are weighed on the
-  data; the decision agent still owns the call and the levels.
-- **Fail soft.** Node timeouts degrade a run to `insufficient_data` rather than
-  aborting it.
 
 ## Tests
 

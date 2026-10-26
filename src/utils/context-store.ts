@@ -8,78 +8,18 @@ import type { UrlCache } from "@src/utils/url-cache.js";
 import Database from "better-sqlite3";
 
 /**
- * The context store: one SQLite file holding what a run learns and what it
- * cites.
+ * The context store: one opt-in SQLite file holding the `open_url` cache, the
+ * run record, the offloaded conversations and LangGraph's checkpoints.
  *
- * Two things live here, and they are kept apart on purpose.
- *
- * `pages` is the read-through cache behind `open_url`. It is derived data with
- * a short life: a page fetched for a branch is free for the branches that run
- * beside it (they share one reader), and free again for a re-run started within
- * the ttl — which is what makes a crashed run cheap to resume. A stale entry is
- * the only failure mode that matters, so freshness is a row-level column and
- * every read filters on it.
- *
- * `runs` and `artifacts` are the record: one row per finished run, one row per
- * branch artifact. They are written once, never read by the pipeline, and exist
- * so a decision can be traced back to the evidence it was made from. Nothing in
- * the graph depends on them — a run with the store disabled produces identical
- * artifacts, which is what keeps runs reproducible.
- *
- * `history` is the conversation a research agent's summarizer replaced, one row
- * per document. It is offloaded transport, not evidence: the artifact and its
- * cited URLs are the output, and the history exists so the audit trail includes
- * what was dropped and an operator can read it back. With the store off, the
- * middleware writes the same document to a file under `.cache/` instead.
- *
- * `checkpoints` and `writes` are LangGraph's own tables, created by its SQLite
- * saver on the same file. They are what makes a crashed run resumable: the
- * nodes that already ran are not paid for twice. They are transient — a run
- * that finishes clears its thread — while the page cache and the run record
- * survive it.
- *
- * SQLite rather than a server: the cache is local, small and single-writer, and
- * `node:sqlite` is built into Node. A networked store would add a service to a
- * CLI that has none, and an async cache interface where a synchronous one is
- * free.
- *
- * The store is derived data, so it fails open. A write that does not land is a
- * cache miss on the next read, not an error in the tool; a page that cannot be
- * parsed is dropped. Only the initial open is loud, because a store that cannot
- * be opened is a misconfiguration worth seeing at startup.
- *
- * ## Rows are never hard-deleted
- *
- * Every table this module creates carries `id`, `created_at`, `updated_at` and
- * `deleted_at`, and a delete is a tombstone: `deleted_at` and `updated_at` are
- * set and the row stays. Expiry, eviction and `clear()` all go through that
- * path. LangGraph's `checkpoints`/`writes` do not — that schema is the saver's
- * to own, and its rows are cleared by thread when a run finishes.
- *
- * The reason is that this file is also the audit trail. A page that fell out of
- * the cache, or a cache that a run cleared, is a fact about the run worth being
- * able to read back — "why did this run refetch that URL?" has an answer if the
- * tombstone is there and none if the row was dropped. Rows are also cheap: a
- * page is a few KB and a bounded cache only ever strands `maxPageEntries` of
- * them per expiry cycle.
- *
- * The cost is that uniques have to exclude tombstones, so each natural key is a
- * partial index (`WHERE deleted_at IS NULL`) rather than a column constraint,
- * and every upsert names that index as its conflict target. A key that is
- * written again after its row was tombstoned gets a new row and a new id: the
- * old one records what was served before, the new one what is served now.
- *
- * Reclaiming space is deliberately not automatic. `DELETE FROM pages WHERE
- * deleted_at < ?` is the operator's call, and a cache evicting its own history
- * makes the tombstone pointless.
+ * Everything here is derived data, so it fails open — a write that does not land
+ * is a cache miss, not an error — and a run with the store off produces the same
+ * artifacts. Tables this module owns carry `id`, `created_at`, `updated_at` and
+ * `deleted_at`, and a delete is a tombstone; `checkpoints`/`writes` belong to
+ * LangGraph's saver. There is no schema version: a change means deleting the
+ * file.
  */
 
-/**
- * The tables this module owns. No version column and no migration path: the
- * store is derived data that a run can rebuild, so a schema change is a deleted
- * file rather than a migration to maintain. `IF NOT EXISTS` is what makes
- * opening an existing file a no-op.
- */
+/** The tables this module owns; `IF NOT EXISTS` makes reopening a no-op. */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS pages (
 	id         TEXT PRIMARY KEY,
@@ -121,10 +61,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE UNIQUE INDEX IF NOT EXISTS artifacts_live_branch
 	ON artifacts(run_id, branch) WHERE deleted_at IS NULL;
 
--- The conversation a summarizer replaced, one row per history path. Same kind
--- of thing as a cached page: derived, re-readable, and only useful while the
--- run that wrote it is still worth resuming. The path is the virtual one the
--- middleware names, so a second compaction appends to the same document.
+-- The conversation a summarizer replaced, one row per history path. The path is
+-- the virtual one the middleware names, so a second compaction appends here.
 CREATE TABLE IF NOT EXISTS history (
 	id         TEXT PRIMARY KEY,
 	path       TEXT    NOT NULL,
@@ -166,14 +104,8 @@ type HistoryEntry = {
 };
 
 type ContextStore = {
-	/** The `open_url` cache, backed by the `pages` table. */
 	pageCache<T>(): UrlCache<T>;
-	/**
-	 * The conversation a research agent's summarizer replaced with a summary.
-	 * The agent never reads it back through a tool — it exists so the run can
-	 * be audited and an operator can see what was dropped, and so the history
-	 * lives in the same file as everything else the run derived.
-	 */
+	/** The conversation a summarizer replaced, for audit only. */
 	history: {
 		read(path: string): string | undefined;
 		write(path: string, content: string): void;
@@ -186,14 +118,8 @@ type ContextStore = {
 };
 
 /**
- * The graph's checkpointer, backed by the same file.
- *
- * The two drivers are not an accident. The cache and the run record want a
- * synchronous, dependency-free handle and `node:sqlite` gives one; the
- * checkpointer wants LangGraph's own saver, which takes a `better-sqlite3`
- * connection and brings the checkpoint/writes schema and its serialisation with
- * it. Both are SQLite connections to one file, which is what WAL and a busy
- * timeout are for.
+ * The graph's checkpointer: LangGraph's saver over the same file, on
+ * `better-sqlite3` because that is what the saver takes.
  */
 type CheckpointStore = {
 	saver: SqliteSaver;
@@ -203,12 +129,9 @@ type CheckpointStore = {
 const DEFAULT_MAX_PAGE_ENTRIES = 256;
 
 /**
- * The persistent half of the page cache.
- *
- * Exposed as the same `UrlCache<T>` the in-memory cache implements, so the tool
- * cannot tell which one it holds. Values are stored as JSON: the cache is
- * single-purpose today, and a schema per value shape would buy nothing but a
- * migration each time a field is added.
+ * The `pages` table as a `UrlCache<T>`, so the tool cannot tell which cache it
+ * holds. Values are stored as JSON: a schema per value shape would only buy a
+ * migration whenever a field is added.
  */
 function sqlitePageCache<T>(
 	db: DatabaseSync,
@@ -405,11 +328,8 @@ function openContextStore(options: ContextStoreOptions): ContextStore {
 }
 
 /**
- * Opens the graph's checkpoint store on the same file as the context store.
- *
- * LangGraph creates the `checkpoints`/`writes` tables itself on first use, so
- * there is nothing to migrate here — this only makes the second connection and
- * hands it to the saver.
+ * The graph's checkpoint store, on the same file. LangGraph creates its own
+ * tables on first use, so this only opens the second connection.
  */
 function openCheckpointSaver(path: string): CheckpointStore {
 	const db = new Database(path);

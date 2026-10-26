@@ -10,15 +10,9 @@ import { createUrlCache, type UrlCache } from "@src/utils/url-cache.js";
 import { z } from "zod/v3";
 
 /**
- * The two ways an agent reaches the web.
- *
- * `search` finds pages; `open_url` reads one. The split matters because every
- * skill grades the agent on reading the body of a source before citing it, and
- * a search result is a snippet: with `chunksPerSource: 1` it is one ~500
- * character chunk of the page, not the page. An agent told to "open the article
- * and read the body" with only a search tool either cannot comply or claims a
- * body it never read, which is the failure every skill's own "never cite a
- * snippet" rule exists to prevent.
+ * The two ways an agent reaches the web: `search` finds pages, `open_url` reads
+ * one. A search result is a snippet, and every skill requires reading a body
+ * before citing it.
  */
 
 /** The names the prompts and the skills refer to. */
@@ -45,14 +39,9 @@ const FALLBACK_QUERY = "stock market analysis";
 type NormalizedQuery = { query: string; includeDomains: string[] };
 
 /**
- * Turns `site:tipranks.com/stocks/aapl/forecast` into
- * `{ query: "stocks aapl forecast", includeDomains: ["tipranks.com"] }` and
- * `AAPL earnings site:reuters.com` into
- * `{ query: "AAPL earnings", includeDomains: ["reuters.com"] }`.
- *
- * A query that is nothing but `site:operators` still leaves the path segments
- * behind as search terms, so the search stays specific instead of degrading to
- * a generic one.
+ * `site:tipranks.com/stocks/aapl/forecast` becomes `stocks aapl forecast` plus
+ * an `includeDomains` entry. Path segments stay as search terms, so a site-only
+ * query remains specific.
  */
 function normalizeSearchQuery(raw: string): NormalizedQuery {
 	const domains: string[] = [];
@@ -141,11 +130,8 @@ const EXTRACT_FAILED =
 	"EXTRACTION_FAILED: no page could be read. The URL may be paywalled, blocked by robots, or gone. Do not cite it from a search snippet — find another source, or report the figure as unverified.";
 
 /**
- * How many read pages the shared reader keeps, and for how long.
- *
- * One run is one process, and the branches overlap within it; the window only
- * has to be longer than that overlap. Beyond it a cached page is dropped rather
- * than served stale.
+ * How many read pages the shared reader keeps, and for how long: long enough to
+ * cover one run's overlap, short enough not to serve a stale page.
  */
 const EXTRACT_CACHE_MAX_ENTRIES = 64;
 const EXTRACT_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -183,7 +169,6 @@ type PageWindow = {
 	complete: boolean;
 };
 
-/** The window of `content` that a call asking for `offset` returns. */
 function pageWindow(content: string, offset: number): PageWindow {
 	const start = Math.min(Math.max(offset, 0), content.length);
 	let end = Math.min(start + PAGE_WINDOW_CHARS, content.length);
@@ -316,15 +301,9 @@ function attributeExtractions(
 }
 
 /**
- * Renders an extract response as markdown, one section per URL.
- *
- * A failed extraction is stated, never hidden: the agent has to know the page
- * could not be read, because a source it did not read is a source it must not
- * cite.
- *
- * A page that fits in one window is returned as it is — the common case stays
- * exactly as before. Only a cut page (or a request resuming one) carries the
- * range line, so paging costs tokens only where it saves them.
+ * Renders an extract response as markdown, one section per URL. A failed read is
+ * stated, never hidden, and a page that fits in one window carries no range line
+ * — so paging costs tokens only where it saves them.
  */
 function formatExtractResults(payload: unknown, offset = 0): string {
 	if (!payload || typeof payload !== "object") return EXTRACT_FAILED;
@@ -375,19 +354,10 @@ function formatExtractResults(payload: unknown, offset = 0): string {
 /**
  * Opens web pages and returns their text.
  *
- * Search locates a page; this reads it. The agent is expected to call it on a
- * URL before citing that URL, because the skill rules require reading the body
- * — and a rating, a filing line or a policy date quoted from a snippet is a
- * guess wearing a citation.
- *
- * Reads are cached per URL. The four branches run in parallel and overlap on
- * the same pages, and this tool instance is shared by all of them, so the
- * second branch to ask for a page gets it without a request. A partially cached
- * request fetches only the URLs it is missing, in one batch, because Tavily
- * bills per request rather than per URL.
- *
- * The cache holds the whole page, so paging through a long one is free: the
- * window is cut locally from the cached text, not re-fetched.
+ * Reads are cached per URL, and one reader is shared by every branch: a page the
+ * first branch opens is free for the rest. A partially cached request fetches
+ * only the missing URLs, in one batch, because Tavily bills per request. The
+ * cache holds the whole page, so paging is a local cut, not a second fetch.
  */
 function createExtractTool(
 	params: TavilyExtractAPIRetrieverFields & {

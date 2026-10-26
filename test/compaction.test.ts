@@ -37,9 +37,7 @@ afterEach(() => {
 	for (const store of stores) {
 		try {
 			store.close();
-		} catch {
-			// Already closed by the test.
-		}
+		} catch {}
 	}
 	stores = [];
 	removeTempDirs();

@@ -70,10 +70,8 @@ function openStore(config: Config): ContextStore | null {
 }
 
 /**
- * The checkpointer is what a crashed run resumes from, so it lives on the same
- * file the cache and the run record use. It opens only when the store did: if
- * the store could not be opened the volume is not writable, and a second handle
- * on it would fail the same way.
+ * The checkpointer lives on the same file as the store, and opens only when the
+ * store did — if the volume is not writable, a second handle fails the same way.
  */
 function openCheckpoints(
 	store: ContextStore | null,
@@ -86,24 +84,14 @@ function openCheckpoints(
 	);
 }
 
-/**
- * The pipeline, wired: config, model clients, tools, agents, store and graph.
- *
- * Every branch gets its own `createModel` call so a `MODEL_<AGENT>` override
- * can change provider as well as model, and every agent keeps its own factory
- * call — nothing here is assembled by a loop over names.
- */
+/** The pipeline, wired: config, clients, tools, agents, store and graph. */
 async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 	const config = loadConfig();
 
 	// Async because `initChatModel` resolves the provider package dynamically.
 	const model = deps.model ?? (await createModel(config));
 
-	/**
-	 * Off unless CONTEXT_DB_PATH names a file. A cache that outlives the
-	 * process changes what a re-run sees, so it is opted into rather than
-	 * assumed — and the deployed image has no writable volume to put it on.
-	 */
+	/** Off unless CONTEXT_DB_PATH names a file. */
 	const store = deps.store === undefined ? openStore(config) : deps.store;
 
 	const checkpoints =
@@ -112,20 +100,11 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 			: deps.checkpoints;
 
 	/**
-	 * Two tools, because a publication-date filter is right for one pair of
-	 * agents and actively harmful for the other.
-	 *
-	 * The news subagents get a window (a month by default) as a starting point:
-	 * their skill tells them to widen it when coverage is thin, and the model's
-	 * own `timeRange` wins over the configured one. The financials, analyst and
-	 * market agents want SEC filings, statistics pages and price history, none
-	 * of which are *published* within a month, so they get no filter at all.
-	 *
-	 * Reference results are deliberately smaller: a ReAct agent re-sends every
-	 * tool result on each remaining model call, so search payload is billed
-	 * once per remaining call rather than once. chunksPerSource is set here and
-	 * not on newsSearch because Tavily only honours it at searchDepth
-	 * "advanced".
+	 * Two searches: the news subagents get a publication window as a starting
+	 * point (the model may widen it), while filings and price history are not
+	 * *published* within a month and get no filter. Reference results are
+	 * deliberately smaller because every tool result is re-sent on each
+	 * remaining model call; `chunksPerSource` only applies at "advanced" depth.
 	 */
 	const referenceSearch =
 		deps.referenceSearch ??
@@ -145,18 +124,9 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 		});
 
 	/**
-	 * One page reader for every branch that cites a URL.
-	 *
-	 * The skills require the agent to read the body of a source before citing
-	 * it, and a search result is a snippet — so without this tool the agent is
-	 * asked to verify something it has no way to verify, and the honest
-	 * failure (a citation whose body was never read) is indistinguishable from
-	 * a real one.
-	 *
-	 * When the context store is on, the reader is backed by it and a page
-	 * survives the process. When it is off — or its ttl is zero — the tool
-	 * builds its own in-memory cache, which still covers the branches sharing
-	 * it within one run.
+	 * One page reader for every branch that cites a URL. With the store on it is
+	 * backed by the `pages` table; off (or with a zero ttl) the tool builds its
+	 * own in-memory cache, which still covers the branches within one run.
 	 */
 	const pageCache =
 		store && config.store.pageTtlHours > 0
@@ -181,11 +151,7 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 		keepMessages: config.context.keepMessages,
 	};
 
-	/**
-	 * Compaction's own model, when one is configured. Summarising is text
-	 * rewriting rather than judgment, so a cheaper model is the usual choice;
-	 * unset lets each agent summarise with the model it runs on.
-	 */
+	/** Compaction's own model; unset lets each agent summarise with its own. */
 	const summarizer = config.context.summarizerModel
 		? await createModel(config, config.context.summarizerModel)
 		: undefined;
@@ -197,12 +163,7 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 	 */
 	const history = store ? createHistoryBackend(store.history) : undefined;
 
-	/**
-	 * One client per branch. `MODEL_<AGENT>` names a model for that branch; the
-	 * shared model answers for every branch that does not. A subagent has no key
-	 * of its own — it runs on its orchestrator's client, because the orchestrator
-	 * is what dispatches it.
-	 */
+	/** `MODEL_<AGENT>` overrides one branch; subagents inherit their orchestrator. */
 	const financialsModel = config.agents.financials
 		? await createModel(config, config.agents.financials)
 		: model;

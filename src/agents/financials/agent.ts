@@ -68,17 +68,15 @@ function createFinancialsAgent(deps: {
 		systemPrompt: FINANCIALS_SYSTEM_PROMPT,
 		responseFormat: toolStrategy(financialsSchema),
 		middleware: [
-			// Replaces deepagents' default stack, which mounts seven tools this
-			// agent never calls; the skill is read by path.
+			// Only `read_file`: the skill is read by path, and every unused tool
+			// schema would ride along in each request.
 			createFilesystemMiddleware({
 				backend: files,
 				tools: SKILL_TOOLS,
 				permissions: SKILL_PERMISSIONS,
 			}),
-			// Explicit: deepagents waits for 85% of a published window and for a
-			// fixed 170k tokens when the model has none, which no local model
-			// reaches before overflowing. The prompt keeps the figures, because
-			// compaction runs before the artifact is written.
+			// Explicit trigger: the default waits for a published window (or a
+			// fixed 170k) that a local model overflows long before.
 			createSummarizationMiddleware({
 				model: deps.summarizer,
 				backend: deps.history ?? files,

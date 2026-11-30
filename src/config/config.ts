@@ -1,3 +1,4 @@
+import { LOG_LEVELS } from "@src/utils/logger.js";
 import { z } from "zod";
 
 const PROVIDERS = ["google-genai", "openai", "ollama", "xai"] as const;
@@ -27,6 +28,10 @@ const AppConfigSchema = z.object({
 	app: z.object({
 		name: z.string().min(1).default("trade-research"),
 		env: z.enum(["development", "production", "test"]).default("development"),
+	}),
+	/** Pino's step log verbosity; `silent` turns run tracking output off. */
+	logging: z.object({
+		level: z.enum(LOG_LEVELS).default("info"),
 	}),
 	model: z.object({
 		provider: z
@@ -133,6 +138,9 @@ function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 		app: {
 			name: env.APP_NAME,
 			env: env.APP_ENV,
+		},
+		logging: {
+			level: env.LOG_LEVEL,
 		},
 		model: {
 			provider: env.MODEL_PROVIDER,

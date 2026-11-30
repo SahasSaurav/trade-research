@@ -429,6 +429,28 @@ describe("loadConfig ollama numCtx", () => {
 	});
 });
 
+describe("loadConfig logging", () => {
+	it("defaults to info step logs", () => {
+		expect(loadConfig(env()).logging).toEqual({ level: "info" });
+	});
+
+	it.each(["fatal", "error", "warn", "info", "debug", "trace", "silent"])(
+		"accepts LOG_LEVEL=%s",
+		(level) => {
+			expect(loadConfig(env({ LOG_LEVEL: level })).logging.level).toBe(level);
+		},
+	);
+
+	it("rejects an unknown level", () => {
+		expect(() => loadConfig(env({ LOG_LEVEL: "verbose" }))).toThrow(
+			ConfigError,
+		);
+		expect(() => loadConfig(env({ LOG_LEVEL: "verbose" }))).toThrow(
+			"logging.level",
+		);
+	});
+});
+
 describe("getConfig", () => {
 	it("reads process.env, unlike loadConfig's explicit argument", () => {
 		// getConfig is the zero-arg form the app actually calls, so it has to

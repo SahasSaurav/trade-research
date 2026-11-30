@@ -1,3 +1,4 @@
+import type { RunnableConfig } from "@langchain/core/runnables";
 import {
 	ANALYST_REPAIR_USER_MESSAGE,
 	ANALYST_USER_MESSAGE,
@@ -9,36 +10,40 @@ import type { AgentTypeConfig, ReactAgent } from "langchain";
 function createAnalystNode(
 	agent: ReactAgent<AgentTypeConfig<AnalystReportData>>,
 ) {
-	return async (state: GraphState) => {
-		const result = await agent.invoke({
-			messages: [
-				{
-					role: "user",
-					content: ANALYST_USER_MESSAGE(state.ticker),
-				},
-			],
-		});
-		return {
-			analyst: result.structuredResponse,
-		};
+	return async (state: GraphState, config?: RunnableConfig) => {
+		const result = await agent.invoke(
+			{
+				messages: [
+					{
+						role: "user",
+						content: ANALYST_USER_MESSAGE(state.ticker),
+					},
+				],
+			},
+			config,
+		);
+		return { analyst: result.structuredResponse };
 	};
 }
 
 function createAnalystRepairNode(
 	agent: ReactAgent<AgentTypeConfig<AnalystReportData>>,
 ) {
-	return async (state: GraphState) => {
-		const result = await agent.invoke({
-			messages: [
-				{
-					role: "user",
-					content: ANALYST_REPAIR_USER_MESSAGE(
-						state.ticker,
-						state.validation?.analystIssues ?? [],
-					),
-				},
-			],
-		});
+	return async (state: GraphState, config?: RunnableConfig) => {
+		const result = await agent.invoke(
+			{
+				messages: [
+					{
+						role: "user",
+						content: ANALYST_REPAIR_USER_MESSAGE(
+							state.ticker,
+							state.validation?.analystIssues ?? [],
+						),
+					},
+				],
+			},
+			config,
+		);
 		return {
 			analyst: result.structuredResponse,
 			analystAttempts: (state.analystAttempts ?? 0) + 1,

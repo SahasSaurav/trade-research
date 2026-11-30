@@ -30,7 +30,11 @@ The graph, the subagent delegation and a sequence view are in
 - `analystRepair → dataValidation` (loop), `decisionAgent → summaryAgent`, and
   `summaryAgent → END`.
 
-Every agent node has a `timeout` of `NODE_TIMEOUT_MS` (`99_999` ms).
+Agent nodes have no timeout. A local model is allowed to run as long as it
+takes; the CLI controls any wall-clock limit from outside the graph. A provider
+error in a research node propagates and fails the run; the sentiment
+orchestrator's own subagent failures are the exception and are recorded in its
+artifact.
 
 ## State
 
@@ -104,7 +108,7 @@ produces identical artifacts — that is what keeps runs reproducible.
 | ---------------------- | --------------------------- | --------------------------------------------------------- | ------------------------- |
 | CLI entry              | `src/index.ts`              | Stream the graph, render the report                       | workflow, report          |
 | Config                 | `src/config/config.ts`      | Validate env into a typed config                          | zod                       |
-| Graph                  | `src/workflows/graph.ts`    | Nodes + edges, routing, node timeouts                     | nodes, state              |
+| Graph                  | `src/workflows/graph.ts`    | Nodes + edges, routing, step logs                         | nodes, state              |
 | Wiring                 | `src/workflows/workflow.ts` | Build model, tools, agents; assemble                      | models, agents            |
 | State                  | `src/workflows/state.ts`    | Channel definitions                                       | agent schemas             |
 | Skills                 | `src/workflows/skills.ts`   | Skill constants: root, tools, permissions                 | deepagents                |

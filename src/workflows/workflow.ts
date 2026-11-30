@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { TavilyExtract, TavilySearch } from "@langchain/tavily";
 import { createAnalystAgent } from "@src/agents/analyst/agent.js";
@@ -21,6 +23,7 @@ import {
 	openContextStore,
 } from "@src/utils/context-store.js";
 import { errorMessage } from "@src/utils/errors.js";
+import { createRunLogger, type RunLogger } from "@src/utils/logger.js";
 import { createModel } from "@src/utils/model.js";
 import { createGraph, type GraphAgents } from "@src/workflows/graph.js";
 
@@ -32,6 +35,7 @@ type WorkflowDeps = {
 	agents: GraphAgents;
 	store: ContextStore | null;
 	checkpoints: CheckpointStore | null;
+	logger: RunLogger;
 };
 
 type Config = ReturnType<typeof loadConfig>;
@@ -43,6 +47,7 @@ type Config = ReturnType<typeof loadConfig>;
  * succeed.
  */
 function openOrWarn<T>(
+	logger: RunLogger,
 	what: string,
 	consequence: string,
 	open: () => T,
@@ -50,22 +55,28 @@ function openOrWarn<T>(
 	try {
 		return open();
 	} catch (error) {
-		console.warn(
-			`${what} unavailable (${errorMessage(error)}); ${consequence}`,
-		);
+		logger.warn(`${what} unavailable; ${consequence}`, {
+			what,
+			consequence,
+			error: errorMessage(error),
+		});
 		return null;
 	}
 }
 
-function openStore(config: Config): ContextStore | null {
+function openStore(config: Config, logger: RunLogger): ContextStore | null {
 	const path = config.store.path;
 	if (!path) return null;
 
-	return openOrWarn("context store", "continuing without persistence", () =>
-		openContextStore({
-			path,
-			pageTtlMs: config.store.pageTtlHours * 60 * 60 * 1000,
-		}),
+	return openOrWarn(
+		logger,
+		"context store",
+		"continuing without persistence",
+		() =>
+			openContextStore({
+				path,
+				pageTtlMs: config.store.pageTtlHours * 60 * 60 * 1000,
+			}),
 	);
 }
 
@@ -76,27 +87,34 @@ function openStore(config: Config): ContextStore | null {
 function openCheckpoints(
 	store: ContextStore | null,
 	path: string | undefined,
+	logger: RunLogger,
 ): CheckpointStore | null {
 	if (!store || !path) return null;
 
-	return openOrWarn("checkpoint store", "a crash will restart the run", () =>
-		openCheckpointSaver(path),
+	return openOrWarn(
+		logger,
+		"checkpoint store",
+		"a crash will restart the run",
+		() => openCheckpointSaver(path),
 	);
 }
 
 /** The pipeline, wired: config, clients, tools, agents, store and graph. */
 async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 	const config = loadConfig();
+	const logger =
+		deps.logger ?? createRunLogger(randomUUID(), config.logging.level);
 
 	// Async because `initChatModel` resolves the provider package dynamically.
 	const model = deps.model ?? (await createModel(config));
 
 	/** Off unless CONTEXT_DB_PATH names a file. */
-	const store = deps.store === undefined ? openStore(config) : deps.store;
+	const store =
+		deps.store === undefined ? openStore(config, logger) : deps.store;
 
 	const checkpoints =
 		deps.checkpoints === undefined
-			? openCheckpoints(store, config.store.path)
+			? openCheckpoints(store, config.store.path, logger)
 			: deps.checkpoints;
 
 	/**
@@ -245,6 +263,7 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 			maxAnalystAttempts: config.budgets.analystAttempts,
 			researchAttempts: config.budgets.researchAttempts,
 			checkpointer: checkpoints?.saver,
+			logger,
 		},
 	);
 
@@ -252,6 +271,8 @@ async function createWorkflow(deps: Partial<WorkflowDeps> = {}) {
 		model,
 		store,
 		checkpoints,
+		logger,
+		runId: logger.runId,
 		/**
 		 * What the run record says it ran on. It names the shared model; a
 		 * branch override lives in the environment, not in the record.

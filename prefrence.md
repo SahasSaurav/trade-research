@@ -40,8 +40,9 @@ architecture invariants are in [AGENTS.md](AGENTS.md); system design in
 
 ## Failure handling
 
-- Fail soft: node timeouts degrade a run to `insufficient_data` rather than
-  throwing and taking down sibling branches.
+- Nodes have no timeout; any wall-clock limit belongs to the caller. A provider
+  error in a research node propagates; the sentiment orchestrator's subagent
+  failures are recorded in its artifact.
 - Only retry **transient** provider errors (see `runResearch`).
 
 ## Changes

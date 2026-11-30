@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import { START } from "@langchain/langgraph";
 import { openCheckpointSaver } from "@src/utils/context-store.js";
+import type { LogFields, RunLogger } from "@src/utils/logger.js";
 import type { GraphAgents } from "@src/workflows/graph.js";
 import { createGraph } from "@src/workflows/graph.js";
 import type { AgentTypeConfig, ReactAgent } from "langchain";
@@ -16,6 +17,10 @@ import { removeTempDirs, tableNames, tempDir } from "./helpers.js";
  */
 
 const TODAY = new Date().toISOString().slice(0, 10);
+
+function logConfig(): { configurable: { thread_id: string } } {
+	return { configurable: { thread_id: `logs-${Math.random()}` } };
+}
 
 const goodAnalyst = {
 	ticker: "AAPL",
@@ -484,5 +489,118 @@ describe("checkpoint resume", () => {
 			checkpoints.close();
 			removeTempDirs();
 		}
+	});
+});
+
+describe("step logging", () => {
+	type LogLine = {
+		level: "info" | "warn" | "error";
+		message: string;
+		fields: LogFields;
+	};
+
+	function recordingLogger(): { logger: RunLogger; lines: LogLine[] } {
+		const lines: LogLine[] = [];
+		const record =
+			(level: LogLine["level"]) => (message: string, fields?: LogFields) => {
+				lines.push({ level, message, fields: fields ?? {} });
+			};
+		return {
+			logger: {
+				runId: "test-run",
+				info: record("info"),
+				warn: record("warn"),
+				error: record("error"),
+			},
+			lines,
+		};
+	}
+
+	it("reports every node boundary and both routing decisions", async () => {
+		const { agents } = buildAgents();
+		const { logger, lines } = recordingLogger();
+
+		await createGraph(agents, { logger }).invoke(
+			{ ticker: "AAPL" },
+			logConfig(),
+		);
+
+		const starts = lines
+			.filter((line) => line.fields.event === "start")
+			.map((line) => line.fields.step);
+		expect(starts).toEqual(
+			expect.arrayContaining([
+				"tickerCheck",
+				"financialsAgent",
+				"analystAgent",
+				"sentimentAgent",
+				"marketAgent",
+				"dataValidation",
+				"debateAgent",
+				"decisionAgent",
+				"summaryAgent",
+			]),
+		);
+
+		const done = lines.find(
+			(line) =>
+				line.fields.event === "done" && line.fields.step === "summaryAgent",
+		);
+		expect(done).toMatchObject({
+			level: "info",
+			message: expect.stringMatching(
+				/^Analyst note completed for AAPL at .+ after \d+ms$/,
+			),
+			fields: {
+				step: "summaryAgent",
+				ticker: "AAPL",
+				endedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+				durationMs: expect.any(Number),
+			},
+		});
+
+		const start = lines.find(
+			(line) =>
+				line.fields.event === "start" && line.fields.step === "financialsAgent",
+		);
+		expect(start?.message).toBe("Starting Financials research for AAPL");
+
+		const route = lines.find(
+			(line) =>
+				line.fields.event === "route" && line.fields.step === "dataValidation",
+		);
+		expect(route).toMatchObject({
+			message: "Routing AAPL from Artifact validation to Bull/bear debate",
+			fields: { to: "debateAgent" },
+		});
+	});
+
+	it("logs a failed step before rethrowing", async () => {
+		const { agents } = buildAgents();
+		agents.summary = {
+			invoke: async () => {
+				throw new Error("node crashed");
+			},
+		} as unknown as GraphAgents["summary"];
+		const { logger, lines } = recordingLogger();
+
+		await expect(
+			createGraph(agents, { logger }).invoke({ ticker: "AAPL" }, logConfig()),
+		).rejects.toThrow("node crashed");
+
+		expect(lines).toContainEqual({
+			level: "error",
+			message: expect.stringMatching(
+				/^Analyst note failed for AAPL after \d+ms \(error=node crashed\)$/,
+			),
+			fields: {
+				step: "summaryAgent",
+				event: "failed",
+				ticker: "AAPL",
+				endedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+				durationMs: expect.any(Number),
+				error: "node crashed",
+			},
+		});
 	});
 });

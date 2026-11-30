@@ -4,6 +4,7 @@ import {
 	START,
 	StateGraph,
 	type BaseCheckpointSaver,
+	type LangGraphRunnableConfig,
 } from "@langchain/langgraph";
 import type { TavilySearch } from "@langchain/tavily";
 import {
@@ -25,11 +26,128 @@ import { createSummaryNode } from "@src/agents/summary/node.js";
 import type { SummaryData } from "@src/agents/summary/schema.js";
 import { createTickerValidationNode } from "@src/agents/ticker/node.js";
 import { createValidationNode } from "@src/agents/validation/node.js";
+import { errorMessage } from "@src/utils/errors.js";
+import {
+	type LogFields,
+	type RunLogger,
+	silentLogger,
+} from "@src/utils/logger.js";
 import type { GraphState } from "@src/workflows/state.js";
 import { WorkflowState } from "@src/workflows/state.js";
 import type { AgentTypeConfig, ReactAgent } from "langchain";
 
-const NODE_TIMEOUT_MS = 99_999;
+/** Human-readable names for the step ids that still go into every log field. */
+const STEP_LABELS: Record<string, string> = {
+	tickerCheck: "Ticker validation",
+	financialsAgent: "Financials research",
+	analystAgent: "Analyst research",
+	sentimentAgent: "Sentiment research",
+	marketAgent: "Market research",
+	dataValidation: "Artifact validation",
+	analystRepair: "Analyst repair",
+	debateAgent: "Bull/bear debate",
+	decisionAgent: "Trade decision",
+	summaryAgent: "Analyst note",
+};
+
+function stepLabel(step: string): string {
+	return STEP_LABELS[step] ?? step;
+}
+
+/** Append the interesting structured fields to a log message. */
+function detailSuffix(fields: LogFields): string {
+	const parts: string[] = [];
+	if (fields.status) parts.push(`status=${String(fields.status)}`);
+	if (fields.issues) parts.push(`${String(fields.issues)} issue(s)`);
+	if (fields.error) parts.push(`error=${String(fields.error)}`);
+	return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
+type NodeUpdate = Partial<GraphState>;
+type NodeFn = (
+	state: GraphState,
+	config?: LangGraphRunnableConfig,
+) => Promise<NodeUpdate>;
+
+/**
+ * One log line per step boundary. Wrapping here (instead of in each node factory)
+ * covers every node, including validation and the ticker check, and measures the
+ * whole step rather than just the model call.
+ */
+function withStepLogging(
+	name: string,
+	node: NodeFn,
+	logger: RunLogger,
+): NodeFn {
+	return async (state, config) => {
+		const startedAt = Date.now();
+		logger.info(`Starting ${stepLabel(name)} for ${state.ticker}`, {
+			step: name,
+			event: "start",
+			ticker: state.ticker,
+		});
+
+		try {
+			const update = await node(state, config);
+			const endedAt = new Date().toISOString();
+			const durationMs = Date.now() - startedAt;
+			const fields: LogFields = {
+				step: name,
+				event: "done",
+				ticker: state.ticker,
+				endedAt,
+				durationMs,
+			};
+			if (update.workflowStatus) fields.status = update.workflowStatus;
+			if (update.validationIssues?.length) {
+				fields.issues = update.validationIssues.length;
+			}
+			logger.info(
+				`${stepLabel(name)} completed for ${state.ticker} at ${endedAt} after ${durationMs}ms${detailSuffix(fields)}`,
+				fields,
+			);
+			return update;
+		} catch (error) {
+			const endedAt = new Date().toISOString();
+			const durationMs = Date.now() - startedAt;
+			const fields: LogFields = {
+				step: name,
+				event: "failed",
+				ticker: state.ticker,
+				endedAt,
+				durationMs,
+				error: errorMessage(error),
+			};
+			logger.error(
+				`${stepLabel(name)} failed for ${state.ticker} after ${durationMs}ms${detailSuffix(fields)}`,
+				fields,
+			);
+			throw error;
+		}
+	};
+}
+
+/** Log which way a conditional edge sent the run; routing is a step too. */
+function withRouteLogging(
+	from: string,
+	route: (state: GraphState) => string | string[],
+	logger: RunLogger,
+): (state: GraphState) => string | string[] {
+	return (state) => {
+		const next = route(state);
+		const targets = Array.isArray(next) ? next : [next];
+		logger.info(
+			`Routing ${state.ticker} from ${stepLabel(from)} to ${targets.map(stepLabel).join(", ")}`,
+			{
+				step: from,
+				event: "route",
+				ticker: state.ticker,
+				to: next,
+			},
+		);
+		return next;
+	};
+}
 
 /** Where the validation router sends a passing run, and where repair loops end. */
 type Route = "debateAgent" | "analystRepair" | "summaryAgent";
@@ -62,6 +180,8 @@ type GraphOptions = {
 	 * crash costs the whole run. The context store swaps in a file-backed one.
 	 */
 	checkpointer?: BaseCheckpointSaver;
+	/** Step logs. The workflow injects the run logger; bare graph builds stay quiet. */
+	logger?: RunLogger;
 };
 
 /** The four research branches that run in parallel after ticker validation. */
@@ -112,59 +232,87 @@ function shouldRepairAnalyst(state: GraphState, maxAttempts: number): boolean {
 function createGraph(agents: GraphAgents, options: GraphOptions = {}) {
 	const maxAnalystAttempts =
 		options.maxAnalystAttempts ?? DEFAULT_MAX_ANALYST_ATTEMPTS;
+	const logger = options.logger ?? silentLogger;
+	const logged = (name: string, node: NodeFn) =>
+		withStepLogging(name, node, logger);
 
 	const graphBuilder = new StateGraph(WorkflowState)
 		.addNode(
 			// Not "tickerValidation": addNode throws when a node name matches a
 			// state channel. Nodes take the job name, channels the value.
 			"tickerCheck",
-			agents.tickerSearch
-				? createTickerValidationNode(agents.tickerSearch)
-				: async () => ({ workflowStatus: "running" as const }),
+			logged(
+				"tickerCheck",
+				agents.tickerSearch
+					? createTickerValidationNode(agents.tickerSearch)
+					: async () => ({ workflowStatus: "running" as const }),
+			),
 		)
-		.addNode("financialsAgent", createFinancialsNode(agents.financials), {
-			timeout: NODE_TIMEOUT_MS,
-		})
-		.addNode("analystAgent", createAnalystNode(agents.analyst), {
-			timeout: NODE_TIMEOUT_MS,
-		})
+		.addNode(
+			"financialsAgent",
+			logged("financialsAgent", createFinancialsNode(agents.financials)),
+		)
+		.addNode(
+			"analystAgent",
+			logged("analystAgent", createAnalystNode(agents.analyst)),
+		)
 		.addNode(
 			"sentimentAgent",
-			createSentimentNode(agents.sentiment, options.researchAttempts),
-			{
-				timeout: NODE_TIMEOUT_MS,
-			},
+			logged(
+				"sentimentAgent",
+				createSentimentNode(agents.sentiment, options.researchAttempts),
+			),
 		)
-		.addNode("marketAgent", createMarketNode(agents.market), {
-			timeout: NODE_TIMEOUT_MS,
-		})
-		.addNode("dataValidation", createValidationNode())
-		.addNode("analystRepair", createAnalystRepairNode(agents.analyst), {
-			timeout: NODE_TIMEOUT_MS,
-		})
-		.addNode("debateAgent", createDebateNode(agents.debate), {
-			timeout: NODE_TIMEOUT_MS,
-		})
-		.addNode("decisionAgent", createDecisionNode(agents.decision), {
-			timeout: NODE_TIMEOUT_MS,
-		})
-		.addNode("summaryAgent", createSummaryNode(agents.summary), {
-			timeout: NODE_TIMEOUT_MS,
-		})
+		.addNode(
+			"marketAgent",
+			logged("marketAgent", createMarketNode(agents.market)),
+		)
+		.addNode("dataValidation", logged("dataValidation", createValidationNode()))
+		.addNode(
+			"analystRepair",
+			logged("analystRepair", createAnalystRepairNode(agents.analyst)),
+		)
+		.addNode(
+			"debateAgent",
+			logged("debateAgent", createDebateNode(agents.debate)),
+		)
+		.addNode(
+			"decisionAgent",
+			logged("decisionAgent", createDecisionNode(agents.decision)),
+		)
+		.addNode(
+			"summaryAgent",
+			logged("summaryAgent", createSummaryNode(agents.summary)),
+		)
 		.addEdge(START, "tickerCheck")
-		.addConditionalEdges("tickerCheck", (state: GraphState) =>
-			state.workflowStatus === "invalid_ticker" ? END : [...RESEARCH_BRANCHES],
+		.addConditionalEdges(
+			"tickerCheck",
+			withRouteLogging(
+				"tickerCheck",
+				(state: GraphState) =>
+					state.workflowStatus === "invalid_ticker"
+						? END
+						: [...RESEARCH_BRANCHES],
+				logger,
+			),
 		)
 		.addEdge([...RESEARCH_BRANCHES], "dataValidation")
 		.addEdge("analystRepair", "dataValidation")
-		.addConditionalEdges("dataValidation", (state: GraphState): Route => {
-			if (!state.validation) return "summaryAgent";
-			if (shouldRepairAnalyst(state, maxAnalystAttempts)) {
-				return "analystRepair";
-			}
-			if (!state.validation.pass) return "summaryAgent";
-			return "debateAgent";
-		})
+		.addConditionalEdges(
+			"dataValidation",
+			withRouteLogging(
+				"dataValidation",
+				(state: GraphState): Route => {
+					if (!state.validation) return "summaryAgent";
+					if (shouldRepairAnalyst(state, maxAnalystAttempts)) {
+						return "analystRepair";
+					}
+					if (!state.validation.pass) return "summaryAgent";
+					return "debateAgent";
+				},
+				logger,
+			),
+		)
 		// The debate orchestrator dispatches the bull, then the bear that
 		// rebuts it, then the decision that weighs both. The graph still owns
 		// the stage's place in the run: research → debate → decision → summary.

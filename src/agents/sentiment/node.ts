@@ -1,3 +1,4 @@
+import type { RunnableConfig } from "@langchain/core/runnables";
 import { SENTIMENT_USER_MESSAGE } from "@src/agents/sentiment/prompt.js";
 import { runResearch } from "@src/agents/sentiment/research.js";
 import type {
@@ -57,18 +58,21 @@ function createSentimentNode(
 	agent: ReactAgent<AgentTypeConfig<SentimentResearchData>>,
 	researchAttempts?: number,
 ) {
-	return async (state: GraphState) => {
+	return async (state: GraphState, config?: RunnableConfig) => {
 		const outcome = await runResearch(
 			async () =>
 				(
-					await agent.invoke({
-						messages: [
-							{
-								role: "user",
-								content: SENTIMENT_USER_MESSAGE(state.ticker),
-							},
-						],
-					})
+					await agent.invoke(
+						{
+							messages: [
+								{
+									role: "user",
+									content: SENTIMENT_USER_MESSAGE(state.ticker),
+								},
+							],
+						},
+						config,
+					)
 				).structuredResponse,
 			sentimentResearchSchema,
 			researchAttempts,

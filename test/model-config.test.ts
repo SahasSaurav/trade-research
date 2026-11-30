@@ -1,6 +1,9 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { ToolMessage } from "@langchain/core/messages";
+import { ChatOllama } from "@langchain/ollama";
 import { loadConfig } from "@src/config/config.js";
 import { createModel } from "@src/utils/model.js";
+import { flattenToolMessages } from "@src/utils/ollama-tool-messages.js";
 import type { ConfigurableModel } from "langchain/chat_models/universal";
 import { describe, expect, it } from "vitest";
 
@@ -28,11 +31,14 @@ function temperatureOf(model: unknown): number | undefined {
 	return m.temperature ?? m.params?.temperature;
 }
 
-/** The provider client behind the configurable wrapper. */
+/** The provider client, behind the configurable wrapper when there is one. */
 async function client(
 	model: Promise<BaseChatModel> | BaseChatModel,
 ): Promise<BaseChatModel> {
-	return ((await model) as ConfigurableModel)._getModelInstance();
+	const resolved = await model;
+	if ("_getModelInstance" in resolved)
+		return (resolved as ConfigurableModel)._getModelInstance();
+	return resolved;
 }
 
 function env(overrides: Record<string, string | undefined> = {}) {
@@ -108,9 +114,8 @@ describe("createModel", () => {
 			).constructor.name,
 		).toBe("ChatGoogle");
 		expect(
-			(await client(createModel(loadConfig(env({ MODEL_PROVIDER: "ollama" })))))
-				.constructor.name,
-		).toBe("ChatOllama");
+			await client(createModel(loadConfig(env({ MODEL_PROVIDER: "ollama" })))),
+		).toBeInstanceOf(ChatOllama);
 	});
 
 	it("runs xai on the OpenAI client, pointed at xAI", async () => {
@@ -163,7 +168,51 @@ describe("createModel", () => {
 			createModel(config, config.agents.summary),
 		)) as ModelLike;
 
-		expect(model.constructor.name).toBe("ChatOllama");
+		expect(model).toBeInstanceOf(ChatOllama);
 		expect(model.model).toBe("llama3.2:1b");
+	});
+});
+
+describe("ollama tool messages", () => {
+	it("turns a read_file text-block result into the string Ollama accepts", () => {
+		const tool = new ToolMessage({
+			content: [
+				{ type: "text", text: "@@ lines 1-2 of 262 @@" },
+				{ type: "text", text: "name: analyst" },
+			],
+			tool_call_id: "call_1",
+			name: "read_file",
+		});
+
+		const [answer] = flattenToolMessages([tool]);
+
+		expect(answer.content).toBe("@@ lines 1-2 of 262 @@\nname: analyst");
+		expect(answer).toBeInstanceOf(ToolMessage);
+		const message = answer as ToolMessage;
+		expect(message.tool_call_id).toBe("call_1");
+		expect(message.name).toBe("read_file");
+	});
+
+	it("leaves multimodal blocks and string results alone", () => {
+		const content = [
+			{ type: "text", text: "caption" },
+			{ type: "image", data: "AAAA", mimeType: "image/png" },
+		] as ToolMessage["content"];
+		const image = new ToolMessage({
+			content,
+			tool_call_id: "call_2",
+			name: "read_file",
+		});
+		const plain = new ToolMessage({
+			content: "plain",
+			tool_call_id: "call_3",
+			name: "read_file",
+		});
+
+		const [a, b] = flattenToolMessages([image, plain]);
+
+		expect(a).toBe(image);
+		expect(a.content).toEqual(content);
+		expect(b).toBe(plain);
 	});
 });

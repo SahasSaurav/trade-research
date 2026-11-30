@@ -1,5 +1,6 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { AppConfig } from "@src/config/config.js";
+import { OllamaTextTools } from "@src/utils/ollama-tool-messages.js";
 import { providerSetup } from "@src/utils/provider.js";
 import { initChatModel } from "langchain/chat_models/universal";
 
@@ -15,7 +16,9 @@ type ModelRef = {
 /**
  * One model client, on the shared model unless a reference overrides it.
  * `initChatModel` resolves and imports the provider package, so this is async —
- * which is why `createWorkflow` is too.
+ * which is why `createWorkflow` is too. Ollama is constructed directly: the
+ * configurable wrapper builds its own client, which would bypass the subclass
+ * that normalises tool messages.
  */
 async function createModel(
 	config: AppConfig,
@@ -23,8 +26,17 @@ async function createModel(
 ): Promise<BaseChatModel> {
 	const provider = override?.provider ?? config.model.provider;
 	const name = override?.name ?? config.model.name;
-	const { spec, fields } = providerSetup(config, provider);
 
+	if (provider === "ollama") {
+		return new OllamaTextTools({
+			model: name,
+			baseUrl: config.ollama.baseUrl,
+			numCtx: config.ollama.numCtx,
+			temperature: config.model.temperature,
+		});
+	}
+
+	const { spec, fields } = providerSetup(config, provider);
 	return initChatModel(`${spec}:${name}`, {
 		...fields,
 		temperature: config.model.temperature,

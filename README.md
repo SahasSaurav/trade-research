@@ -46,8 +46,12 @@ npm install
 | `npm run check` | Lint + format check + typecheck                                 |
 | `npm run build` | `tsc` compile to a runnable `dist/` (see note below)            |
 
-The pipeline takes minutes; it streams `▸ <node>` lines as each node finishes,
-then prints the report.
+The pipeline takes minutes. Pino logs each step with a shared `runId`, the step
+name, timing and structured details (status, routing, failures), then the report
+is printed. Each step log carries the wall-clock `endedAt` and `durationMs`, so
+you can see when each agent finished without firing a log line while it works.
+Set `LOG_LEVEL=error` to see only failures, or `LOG_LEVEL=silent` to turn step
+logs off.
 
 > **Build note:** `tsc` leaves the `@src/*` path aliases in the emitted `dist/`,
 > which Node cannot resolve. `npm run build` therefore rewrites them to relative
@@ -64,6 +68,7 @@ All via environment variables (`.env`); see `.env.example` for defaults.
 | `MODEL_PROVIDER`                 | `ollama`                 | `ollama` \| `openai` \| `xai` \| `google-genai`      |
 | `MODEL_NAME`                     | `llama3.2`               | Provider model id                                    |
 | `MODEL_TEMPERATURE`              | `0.7`                    | Shared by every agent                                |
+| `LOG_LEVEL`                      | `info`                   | Pino level; `silent` disables step logs              |
 | `MODEL_<AGENT>`                  | unset                    | Per-branch model, e.g. `MODEL_DECISION=openai/gpt-5` |
 | `OLLAMA_BASE_URL`                | `http://localhost:11434` | Local Ollama endpoint                                |
 | `OLLAMA_NUM_CTX`                 | unset                    | Context window override                              |
@@ -137,6 +142,8 @@ src/
     summary/                   prose analyst-note agent
     search/tool.ts             Tavily wrapper with query rewriting
   utils/
+    logger.ts                  pino run logger, bound to a run id
+    ollama-tool-messages.ts    flattens read_file text blocks for Ollama
     indicators.ts              deterministic technical indicators (pure functions)
     yahoo/                     Yahoo payload helpers — client.ts, format.ts, utils.ts
 scripts/

@@ -63,7 +63,7 @@ Node names deliberately differ from channel names (`tickerCheck` vs
 
 ## Context store
 
-`src/utils/context-store.ts` is the only persistent state, and it is opt-in:
+`src/utils/storage/context-store.ts` is the only persistent state, and it is opt-in:
 without `CONTEXT_DB_PATH` a run touches no files. One SQLite file holds
 everything:
 
@@ -104,17 +104,17 @@ produces identical artifacts — that is what keeps runs reproducible.
 
 ## Component boundaries
 
-| Component              | Module                      | Responsibility                                            | Depends on                |
-| ---------------------- | --------------------------- | --------------------------------------------------------- | ------------------------- |
-| CLI entry              | `src/index.ts`              | Stream the graph, render the report                       | workflow, report          |
-| Config                 | `src/config/config.ts`      | Validate env into a typed config                          | zod                       |
-| Graph                  | `src/workflows/graph.ts`    | Nodes + edges, routing, step logs                         | nodes, state              |
-| Wiring                 | `src/workflows/workflow.ts` | Build model, tools, agents; assemble                      | models, agents            |
-| State                  | `src/workflows/state.ts`    | Channel definitions                                       | agent schemas             |
-| Skills                 | `src/workflows/skills.ts`   | Skill constants: root, tools, permissions                 | deepagents                |
-| Agents                 | `src/agents/*/`             | One agent/node/tool per capability                        | langchain, schemas        |
-| Sentiment orchestrator | `src/agents/sentiment/`     | Deep agent + native subagents; deterministic rescore      | subagents                 |
-| Debate                 | `src/agents/debate/`        | Deep agent + bull/bear native subagents over the evidence | subagents, shared context |
+| Component          | Module                      | Responsibility                                            | Depends on                |
+| ------------------ | --------------------------- | --------------------------------------------------------- | ------------------------- |
+| CLI entry          | `src/index.ts`              | Stream the graph, render the report                       | workflow, report          |
+| Config             | `src/config/config.ts`      | Validate env into a typed config                          | zod                       |
+| Graph              | `src/workflows/graph.ts`    | Nodes + edges, routing, step logs                         | nodes, state              |
+| Wiring             | `src/workflows/workflow.ts` | Build model, tools, agents; assemble                      | models, agents            |
+| State              | `src/workflows/state.ts`    | Channel definitions                                       | agent schemas             |
+| Skills             | `src/workflows/skills.ts`   | Skill constants: root, tools, permissions                 | deepagents                |
+| Agents             | `src/agents/*/`             | One agent/node/tool per capability                        | langchain, schemas        |
+| Sentiment branches | `src/agents/sentiment/`     | Two native subagents in parallel; deterministic merge     | subagents                 |
+| Debate             | `src/agents/debate/`        | Deep agent + bull/bear native subagents over the evidence | subagents, shared context |
 
 Each agent folder is self-contained: `agent.ts` (construction), `node.ts` (graph node),
 `prompt.ts`, `schema.ts`, optional `tool.ts`. The graph imports only nodes and
@@ -124,9 +124,12 @@ state, never prompt/schema internals.
 
 Every agent returns **structured output** via
 `responseFormat: toolStrategy(schema)`, so nodes read `result.structuredResponse`
-and write it to a state channel. Financials, analyst, market, and the sentiment
-and debate orchestrators are **deep agents** (`createDeepAgent`, `deepagents`);
-the decision and summary agents use `createAgent` (`langchain`).
+and write it to a state channel. Financials, analyst, market and the debate
+orchestrator are **deep agents** (`createDeepAgent`, `deepagents`); the decision
+and summary agents use `createAgent` (`langchain`). Sentiment is special: its
+node invokes the two research subagents in parallel and merges their structured
+responses in code, so no orchestrator model call has to re-emit the nested
+artifact. The deep orchestrator remains as a fallback.
 
 None of the deep agents mounts the todo-list middleware. The procedure a node
 follows is fixed by its prompt and skill, so the list only restated it — while
@@ -136,7 +139,7 @@ its tool schema and every rewrite of it rode along in each request.
 | ----------------------------- | ------------- | -------------------------------------------------------------- | ----------------------- |
 | `financials`                  | deep agent    | reference search + Yahoo tools + `compute_valuation_multiples` | `financialsSchema`      |
 | `analyst`                     | deep agent    | reference search + `yahoo_analyst_consensus`                   | analyst report          |
-| `sentiment` (orchestrator)    | deep agent    | none — `task` subagents                                        | `sentimentSchema`       |
+| `sentiment` (node)            | deterministic | two native subagents, invoked in parallel                      | `sentimentSchema`       |
 | ↳ `news-sentiment` (subagent) | `createAgent` | news search                                                    | news sentiment research |
 | ↳ `geopolitical` (subagent)   | `createAgent` | news search                                                    | geopolitical research   |
 | `market`                      | deep agent    | reference search + `yahoo_quote` + `yahoo_technicals`          | `marketSchema`          |
@@ -249,11 +252,12 @@ until the agent reads it.
 Deep tables — source hierarchies, firm tiers, metric definitions, grading rubrics —
 live in `skills/<name>/references/*.md`, linked from `SKILL.md` and read on demand.
 
-The sentiment and debate orchestrators have no skill of their own. They only
-dispatch their subagents and collect what they return, so their prompts are the
-whole contract and the how-to stays with the branches that actually research. The
-decision and summary agents take no skill either: they are transform passes over
-artifacts that already exist.
+The debate orchestrator has no skill of its own: it only dispatches its
+subagents and collects what they return, so its prompt is the whole contract and
+the how-to stays with the branches. The two sentiment branches each own their
+skill; the node reads their structured evidence directly and merges it in code.
+The decision and summary agents take no skill either: they are transform passes
+over artifacts that already exist.
 
 A skill `scripts/` directory is deliberately absent: the agents read through a
 `FilesystemBackend`, which is not execution-capable, so deepagents filters the
@@ -289,7 +293,7 @@ Three web tools come from `src/agents/search/tool.ts`, built once in
 Tavily rejects site-only queries and the retriever swallows the error, causing a
 wasted loop.
 
-`open_url` caches reads per URL (`src/utils/url-cache.ts`, TTL + LRU, keyed by
+`open_url` caches reads per URL (`src/utils/storage/url-cache.ts`, TTL + LRU, keyed by
 URL and by the parameters that change the content). One reader instance is
 shared by every branch, so a page one branch opens is free for the others; a
 partially cached request fetches only the missing URLs, in one batch, because
@@ -347,17 +351,20 @@ Three rules keep the layer honest:
 `compute_valuation_multiples` (`src/agents/financials/tool.ts`) computes PE/PEG
 deterministically, so the model never divides in-head.
 
-## Sentiment orchestrator
+## Sentiment branches
 
-`sentimentAgent` (`src/agents/sentiment/agent.ts`) is a deep agent whose
-**native subagents** are `news_sentiment` and `geopolitical` (declared via
-`subagents: [...]`, each a `CompiledSubAgent` wrapping a structured agent). The
-orchestrator dispatches them through the `task` tool and returns one
-`sentimentSchema` artifact.
+`createSentimentSubagents` (`src/agents/sentiment/agent.ts`) builds the two
+**native subagents**, `news_sentiment` and `geopolitical`, each a
+`CompiledSubAgent` wrapping a structured agent. `createSentimentNode`
+(`src/agents/sentiment/node.ts`) invokes both in parallel with `Promise.all`,
+parses their `structuredResponse` with the branch schemas, and merges the
+evidence directly — no orchestrator model call re-emits the nested artifact. The
+deep `createSentimentAgent` remains only as a fallback for callers that inject an
+agent instead of the branches.
 
-The **score stays deterministic**: the model collects the cited sources, code
-decides the number. `createSentimentNode` (`src/agents/sentiment/node.ts`)
-recomputes the score from the returned sources with `scoreSentimentSources`
+The **score stays deterministic**: the branches collect the cited sources, code
+decides the number. `createSentimentNode` recomputes the score from the returned
+sources with `scoreSentimentSources`
 (`src/agents/sentiment/score.ts`):
 
 - sentiment value: `positive 1 / neutral 0 / negative -1`
@@ -366,25 +373,24 @@ recomputes the score from the returned sources with `scoreSentimentSources`
 - score = weighted average, `null` when no weight; thresholds `±0.15` for
   `positive` / `negative`, otherwise `neutral`
 
-The node also dedupes `sourceUrls`, and on a hard orchestrator failure writes a
+The node also dedupes `sourceUrls`, and on a hard branch failure writes a
 failed-sentiment sentinel (`researchStatus` both `failed`) so the run degrades
-rather than aborting. `runResearch` (`src/agents/sentiment/research.ts`) retries
-**only transient provider errors** (408/429/5xx, network codes) with exponential
-backoff and validates the result against the zod schema.
-
-One more attempt fires when the artifact parses but carries no usable research
-(both `researchStatus` branches `failed`): that artifact otherwise passes
-validation and the debate runs with no sentiment evidence, indistinguishable from
-a genuinely quiet ticker — the one failure downstream cannot see. Partial research
-is not retried; exactly one extra attempt is spent, and the artifact is accepted
-after it.
+rather than aborting. Each branch's parsed evidence and the merged artifact are
+logged, so a bad subagent response can be compared with what actually reached
+the state. In the fallback orchestrator path, `runResearch`
+(`src/agents/sentiment/research.ts`) retries **only transient provider errors**
+(408/429/5xx, network codes) with exponential backoff and validates the result
+against the zod schema. It also spends exactly one extra attempt when the artifact
+parses but carries no usable research (both branches `failed`), because that
+otherwise passes validation and the debate runs with no evidence. Partial research
+is not retried.
 
 ## Configuration and providers
 
 `src/config/config.ts` validates the environment with zod. `createModel`
-(`src/utils/model.ts`) hands a `provider:model` spec to LangChain's
+(`src/utils/llm/model.ts`) hands a `provider:model` spec to LangChain's
 `initChatModel`, which resolves and imports the provider package — the repo
-imports no provider SDK itself. `src/utils/provider.ts` translates the config's
+imports no provider SDK itself. `src/utils/llm/provider.ts` translates the config's
 provider id into that spec:
 
 - `openai` → `openai:...` (`ChatOpenAI`)

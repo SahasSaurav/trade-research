@@ -47,11 +47,14 @@ npm install
 | `npm run build` | `tsc` compile to a runnable `dist/` (see note below)            |
 
 The pipeline takes minutes. Pino logs each step with a shared `runId`, the step
-name, timing and structured details (status, routing, failures), then the report
-is printed. Each step log carries the wall-clock `endedAt` and `durationMs`, so
-you can see when each agent finished without firing a log line while it works.
-Set `LOG_LEVEL=error` to see only failures, or `LOG_LEVEL=silent` to turn step
-logs off.
+name, timing and structured details (status, validation routing, failures), then the report
+is printed. Each done line carries the wall-clock `endedAt` and `durationMs` plus
+that step's structured artifact under `result`, so every agent result is visible
+in the log stream without an extra line per step. Nested work logs the same way:
+`subagent_start`, `subagent_done` and `subagent_failed` carry a `subagent` field
+for `news_sentiment`, `geopolitical`, `bull` and `bear`, with the case or research
+artifact under `result`. Set `LOG_LEVEL=error` to see only failures, or
+`LOG_LEVEL=silent` to turn step logs off.
 
 > **Build note:** `tsc` leaves the `@src/*` path aliases in the emitted `dist/`,
 > which Node cannot resolve. `npm run build` therefore rewrites them to relative
@@ -72,6 +75,8 @@ All via environment variables (`.env`); see `.env.example` for defaults.
 | `MODEL_<AGENT>`                  | unset                    | Per-branch model, e.g. `MODEL_DECISION=openai/gpt-5` |
 | `OLLAMA_BASE_URL`                | `http://localhost:11434` | Local Ollama endpoint                                |
 | `OLLAMA_NUM_CTX`                 | unset                    | Context window override                              |
+| `OLLAMA_NUM_PREDICT`             | `4096`                   | Output tokens per model call (not a timeout)         |
+| `OLLAMA_THINK`                   | `false`                  | Allow model reasoning before tool calls / answers    |
 | `TAVILY_API_KEY`                 | —                        | Search                                               |
 | `SEARCH_REFERENCE_*`             | `5 / 1 / advanced`       | `MAX_RESULTS` / `CHUNKS_PER_SOURCE` / `DEPTH`        |
 | `SEARCH_NEWS_*`                  | `5 / month`              | `MAX_RESULTS` / `TIME_RANGE` (a fallback)            |

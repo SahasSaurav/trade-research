@@ -10,8 +10,8 @@ conventions in [prefrence.md](prefrence.md).
 `trade-research` is a multi-agent LangGraph pipeline that researches a stock ticker
 and produces a cited buy/hold/avoid decision, a trade plan and a prose note,
 rendered as a terminal report. Seven agents run as nodes in one explicit
-`StateGraph`; five of them are deep agents (`createDeepAgent`), the other two
-plain `createAgent`.
+`StateGraph`; four are deep agents (`createDeepAgent`), the other three are
+plain `createAgent` or deterministic nodes.
 
 ## Commands
 
@@ -30,7 +30,7 @@ Invariants the pipeline depends on — do not break these:
 - One folder per agent: `src/agents/<agent>/{agent,node,prompt,schema,tool}.ts`.
 - Vendor and data helpers live in `src/utils/` (`src/utils/yahoo/` for the
   Yahoo payload helpers, `src/utils/indicators.ts` for the pure technical
-  indicators, `src/utils/provider.ts` and `src/utils/model.ts` for the chat
+  indicators, `src/utils/llm/provider.ts` and `src/utils/llm/model.ts` for the chat
   clients), not as a feature — they are shared plumbing, not an agent. The
   agent-facing tools stay in the feature that calls them, one `tool.ts` per
   feature (e.g. `src/agents/market/tool.ts`).
@@ -41,7 +41,7 @@ Invariants the pipeline depends on — do not break these:
   parameterised by the node's artifact type. `createAgent` and `createDeepAgent`
   both satisfy it — no widened `any`, no custom wrapper type.
 - Configuration goes through `loadConfig`; never bake secrets or `.env`.
-- Persistence is the opt-in SQLite context store (`src/utils/context-store.ts`):
+- Persistence is the opt-in SQLite context store (`src/utils/storage/context-store.ts`):
   page cache, run record, checkpoints. It is **derived data** — a run must
   produce the same artifacts with it off, and nothing in the graph may read it
   as authoritative. Tables we own carry `id`, `created_at`, `updated_at`,
@@ -56,7 +56,7 @@ handling — live in [prefrence.md](prefrence.md).
 | ---------------- | ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | **financials**   | `src/agents/financials/`                         | `createDeepAgent`                | reference search + `open_url`, `compute_valuation_multiples`, Yahoo quote/fundamentals/statements/insider | Valuation multiples + statements, insiders     |
 | **analyst**      | `src/agents/analyst/`                            | `createDeepAgent`                | reference search + `open_url`, Yahoo consensus                                                            | Sell-side consensus, targets, ratings          |
-| **sentiment**    | `src/agents/sentiment/`                          | `createDeepAgent` (orchestrator) | none — delegates to subagents                                                                             | Merged sentiment artifact                      |
+| **sentiment**    | `src/agents/sentiment/`                          | deterministic node               | two native subagents, invoked in parallel                                                                 | Merged sentiment artifact                      |
 | ↳ news-sentiment | `src/agents/sentiment/subagents/news-sentiment/` | `createAgent` (native subagent)  | news search + `open_url`                                                                                  | Recent news tone                               |
 | ↳ geopolitical   | `src/agents/sentiment/subagents/geopolitical/`   | `createAgent` (native subagent)  | news search + `open_url`                                                                                  | Geopolitical / macro risk                      |
 | **market**       | `src/agents/market/`                             | `createDeepAgent`                | reference search + `open_url`, Yahoo quote/technicals                                                     | Technicals: trend, levels, indicators          |
@@ -68,13 +68,15 @@ handling — live in [prefrence.md](prefrence.md).
 
 ### Deep vs. shallow
 
-Five agents are deep (`createDeepAgent`): financials, analyst, market, sentiment
-and debate. They plan — and, for the two orchestrators, delegate — inside their
-node. The other six are shallow (`createAgent`): decision, summary, and the four
-native subagents (news-sentiment, geopolitical, bull, bear), which are
-self-contained runnables the orchestrator picks by name through the `task` tool.
-A shallow agent may still carry tools and a skill; it has no planner. Subagents
-have no model key of their own: they inherit their orchestrator's client.
+Four agents are deep (`createDeepAgent`): financials, analyst, market and debate.
+They plan — and, for debate, delegate — inside their node. The other three nodes
+are deterministic or shallow (`createAgent`): sentiment merges its two subagents'
+structured evidence in code; decision and summary are transform passes. The four
+native subagents (news-sentiment, geopolitical, bull, bear) are self-contained
+runnables; the deep orchestrator picks bull/bear by name through the `task` tool,
+while the sentiment node invokes its branches directly and in parallel. A shallow
+agent may still carry tools and a skill; it has no planner. Subagents have no
+model key of their own: they inherit their orchestrator's client.
 
 ### How an agent is built
 
@@ -99,10 +101,10 @@ createDeepAgent({
 });
 ```
 
-- **Nested subagents:** the sentiment and debate orchestrators delegate through
-  the `deepagents` `task` tool. The sentiment model collects the sources and the
-  score is recomputed deterministically; the debate model only collects the two
-  cases (see [ARCHITECTURE.md](ARCHITECTURE.md#sentiment-orchestrator)).
+- **Nested subagents:** the sentiment node invokes its two branches directly and
+  in parallel, then parses their structured responses in code. The debate
+  orchestrator delegates through the `deepagents` `task` tool and only collects
+  the two cases (see [ARCHITECTURE.md](ARCHITECTURE.md#sentiment-branches)).
 - **No todo middleware.** The procedure is fixed by the prompt and skill, so the
   list only restated it while its schema rode along in every request.
 - **Prompt holds the contract, skill holds the procedure.** Every agent that does
@@ -112,8 +114,9 @@ createDeepAgent({
   verification, grading, field rules, examples — in `skills/<name>/SKILL.md`, read
   from disk at runtime under a read-only filesystem confined to that agent's own
   folder. Deep tables live in the `references/` files beside it. Folder name must
-  equal the skill's frontmatter `name`. The sentiment and debate orchestrators have
-  no skill: they only delegate, so their prompts are the whole contract.
+  equal the skill's frontmatter `name`. The two sentiment branches own their
+  skills; the debate orchestrator has none — it only delegates, so its prompt is
+  the whole contract.
 
 ## Deep agents — when they are used
 

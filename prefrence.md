@@ -11,8 +11,8 @@ architecture invariants are in [AGENTS.md](AGENTS.md); system design in
   compiles to `dist/` and rewrites the `@src/*` aliases to relative paths
   (`scripts/rewrite-src-aliases.mjs`), so the built output runs on plain `node`
   and is what the Docker image executes.
-- **Lint / format:** oxlint + oxfmt (tabs). `npm run check` = lint +
-  `format:check` + `typecheck`.
+- **Lint / format:** oxlint + a local ESLint export rule + oxfmt (tabs).
+  `npm run check` = lint + `format:check` + `typecheck`.
 - **Tests:** vitest (`npm test`).
 - **Dependencies:** anything the running code imports goes in `dependencies`; tools
   used only to build, test, lint or format (`typescript`, `vitest`, `oxlint`,
@@ -27,7 +27,9 @@ architecture invariants are in [AGENTS.md](AGENTS.md); system design in
 ## Code and comment style
 
 - Comments explain **why**, not what; keep them short.
-- Prefer named exports; avoid `default` exports.
+- Prefer named exports; avoid `default` exports. Keep all exports at the end of
+  the file and split `export type { ... }` from `export { ... }`; the ESLint rule
+  `local/exports-at-end` enforces both.
 - Don't add a dependency unless it removes more complexity than it adds.
 
 ## Determinism

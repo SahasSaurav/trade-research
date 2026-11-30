@@ -34,6 +34,8 @@ const sentimentSchema = sentimentResearchSchema.extend({
 	sourceUrls: z.array(z.string().url()),
 });
 
+type SentimentResearchData = z.infer<typeof sentimentResearchSchema>;
+type SentimentData = z.infer<typeof sentimentSchema>;
+
 export { sentimentResearchSchema, sentimentSchema };
-export type SentimentResearchData = z.infer<typeof sentimentResearchSchema>;
-export type SentimentData = z.infer<typeof sentimentSchema>;
+export type { SentimentData, SentimentResearchData };

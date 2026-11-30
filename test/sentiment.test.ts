@@ -1,12 +1,14 @@
+import type { SentimentSubagents } from "@src/agents/sentiment/agent.js";
 import { createSentimentNode } from "@src/agents/sentiment/node.js";
 import type {
 	SentimentData,
 	SentimentResearchData,
 } from "@src/agents/sentiment/schema.js";
 import { scoreSentimentSources } from "@src/agents/sentiment/score.js";
+import type { RunLogger } from "@src/utils/logger.js";
 import type { GraphState } from "@src/workflows/state.js";
 import type { AgentTypeConfig, ReactAgent } from "langchain";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 type NewsSources = SentimentData["newsSentimentSources"];
 type GeopoliticalEvent = SentimentData["geopoliticalRisks"][number];
@@ -68,6 +70,25 @@ function agentReturning(response: unknown): ReactAgent<AgentTypeConfig<never>> {
 
 function state(ticker = "AAPL"): GraphState {
 	return { ticker } as GraphState;
+}
+
+function newsResponse() {
+	return {
+		// Deliberately wrong: the node must stamp the graph's ticker.
+		ticker: "OTHER",
+		newsSentimentSources: [source()],
+		newsSentimentSummary: "steady demand",
+		sourceUrls: ["https://example.com/news"],
+	};
+}
+
+function geopoliticalResponse() {
+	return {
+		ticker: "OTHER",
+		geopoliticalRisks: [event()],
+		geopoliticalSummary: "tariff exposure",
+		sourceUrls: ["https://example.com/geo"],
+	};
 }
 
 describe("scoreSentimentSources", () => {
@@ -361,5 +382,141 @@ describe("sentiment node", () => {
 			news: "failed",
 			geopolitical: "failed",
 		});
+	});
+});
+
+describe("sentiment direct branches", () => {
+	type LogLine = {
+		level: "info" | "warn" | "error";
+		message: string;
+		fields: Record<string, unknown>;
+	};
+
+	function recordingLogger(): { logger: RunLogger; lines: LogLine[] } {
+		const lines: LogLine[] = [];
+		const record =
+			(level: LogLine["level"]) =>
+			(message: string, fields?: LogLine["fields"]) => {
+				lines.push({ level, message, fields: fields ?? {} });
+			};
+		return {
+			logger: {
+				runId: "test-run",
+				info: record("info"),
+				warn: record("warn"),
+				error: record("error"),
+			},
+			lines,
+		};
+	}
+
+	it("starts both branches before either resolves and merges their evidence", async () => {
+		const { logger, lines } = recordingLogger();
+		let releaseNews!: (value: unknown) => void;
+		const newsInvoke = vi.fn<() => Promise<unknown>>(
+			() =>
+				new Promise<unknown>((resolve) => {
+					releaseNews = resolve;
+				}),
+		);
+		const geopoliticalInvoke = vi.fn<() => Promise<unknown>>(async () => ({
+			structuredResponse: geopoliticalResponse(),
+		}));
+		const subagents = {
+			news: { runnable: { invoke: newsInvoke } },
+			geopolitical: { runnable: { invoke: geopoliticalInvoke } },
+		} as unknown as SentimentSubagents;
+
+		const pending = createSentimentNode(
+			undefined,
+			1,
+			subagents,
+			logger,
+		)(state());
+		await Promise.resolve();
+
+		// Promise.all invokes both synchronously: the slow news branch does not
+		// hold up the geopolitical branch.
+		expect(geopoliticalInvoke).toHaveBeenCalledOnce();
+		releaseNews({ structuredResponse: newsResponse() });
+		const update = await pending;
+
+		expect(lines.map((line) => line.fields.subagent)).toEqual(
+			expect.arrayContaining(["news_sentiment", "geopolitical"]),
+		);
+		expect(lines).toContainEqual({
+			level: "info",
+			message: expect.stringContaining("news_sentiment subagent completed"),
+			fields: expect.objectContaining({
+				step: "sentimentAgent",
+				event: "subagent_done",
+				subagent: "news_sentiment",
+				endedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+				durationMs: expect.any(Number),
+				result: expect.objectContaining({ ticker: "AAPL" }),
+			}),
+		});
+
+		expect(newsInvoke).toHaveBeenCalledOnce();
+		expect(update.sentiment?.ticker).toBe("AAPL");
+		expect(update.sentiment?.researchStatus).toEqual({
+			news: "complete",
+			geopolitical: "complete",
+		});
+		expect(update.sentiment?.sourceUrls).toEqual([
+			"https://example.com/news",
+			"https://example.com/geo",
+		]);
+		expect(update.sentiment?.overallSentiment).toBe("positive");
+	});
+
+	it("marks one branch failed when its structured response is invalid", async () => {
+		const { logger, lines } = recordingLogger();
+		const orchestrator = {
+			invoke: vi.fn<() => Promise<never>>(async () => {
+				throw new Error("orchestrator must not run");
+			}),
+		} as unknown as ReactAgent<AgentTypeConfig<SentimentResearchData>>;
+		const subagents = {
+			news: {
+				runnable: {
+					invoke: vi.fn<() => Promise<unknown>>(async () => ({
+						structuredResponse: { newsSentimentSources: "not an array" },
+					})),
+				},
+			},
+			geopolitical: {
+				runnable: {
+					invoke: vi.fn<() => Promise<unknown>>(async () => ({
+						structuredResponse: geopoliticalResponse(),
+					})),
+				},
+			},
+		} as unknown as SentimentSubagents;
+
+		const update = await createSentimentNode(
+			orchestrator,
+			1,
+			subagents,
+			logger,
+		)(state());
+
+		expect(lines).toContainEqual({
+			level: "error",
+			message: expect.stringContaining("news_sentiment subagent failed"),
+			fields: expect.objectContaining({
+				step: "sentimentAgent",
+				event: "subagent_failed",
+				subagent: "news_sentiment",
+				error: expect.stringContaining("invalid structured response"),
+			}),
+		});
+		expect(orchestrator.invoke).not.toHaveBeenCalled();
+		expect(update.sentiment?.researchStatus).toEqual({
+			news: "failed",
+			geopolitical: "complete",
+		});
+		expect(update.sentiment?.newsSentimentSources).toEqual([]);
+		expect(update.sentiment?.geopoliticalRisks).toHaveLength(1);
 	});
 });

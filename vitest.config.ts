@@ -9,7 +9,7 @@ export default defineConfig({
 		},
 	},
 	test: {
-		include: ["test/**/*.test.ts"],
+		include: ["test/**/*.test.ts", "test/**/*.test.mjs"],
 		environment: "node",
 		// The workflow touches real provider SDKs on import; keep the default
 		// threads pool but make failures readable.

@@ -4,31 +4,46 @@ import { SENTIMENT_SYSTEM_PROMPT } from "@src/agents/sentiment/prompt.js";
 import { sentimentResearchSchema } from "@src/agents/sentiment/schema.js";
 import { createGeopoliticalSubagent } from "@src/agents/sentiment/subagents/geopolitical/agent.js";
 import { createNewsSentimentSubagent } from "@src/agents/sentiment/subagents/news-sentiment/agent.js";
+import type { CompiledSubAgent } from "deepagents";
 import { createDeepAgent } from "deepagents";
 import { toolStrategy } from "langchain";
 
-/**
- * One orchestrator over two native subagents. Each subagent owns its identity,
- * prompt, schema and skill, so the orchestrator only collects their cited
- * evidence and returns the research artifact.
- *
- * It deliberately has no skill of its own: the procedure belongs to the branches
- * that do the research, and delegation needs no how-to. Its prompt is the contract.
- */
-function createSentimentAgent(deps: {
+type SentimentDeps = {
 	model: BaseChatModel;
 	search: TavilySearch;
 	extract: TavilyExtract;
-}) {
+};
+
+/** The two research branches, built once so the node can invoke them directly. */
+type SentimentSubagents = {
+	news: CompiledSubAgent;
+	geopolitical: CompiledSubAgent;
+};
+
+/**
+ * One orchestrator over two native subagents. Kept as a fallback: the production
+ * path invokes these subagents in parallel in the node and merges their evidence
+ * in code, so no orchestrator model call has to re-emit a large nested schema.
+ */
+function createSentimentSubagents(deps: SentimentDeps): SentimentSubagents {
+	return {
+		news: createNewsSentimentSubagent(deps),
+		geopolitical: createGeopoliticalSubagent(deps),
+	};
+}
+
+function createSentimentAgent(
+	deps: SentimentDeps & { subagents?: SentimentSubagents },
+) {
+	const subagents = deps.subagents ?? createSentimentSubagents(deps);
+
 	return createDeepAgent({
 		model: deps.model,
 		systemPrompt: SENTIMENT_SYSTEM_PROMPT,
 		responseFormat: toolStrategy(sentimentResearchSchema),
-		subagents: [
-			createNewsSentimentSubagent(deps),
-			createGeopoliticalSubagent(deps),
-		],
+		subagents: [subagents.news, subagents.geopolitical],
 	});
 }
 
-export { createSentimentAgent };
+export type { SentimentDeps, SentimentSubagents };
+export { createSentimentAgent, createSentimentSubagents };

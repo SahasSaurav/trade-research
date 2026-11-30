@@ -2,8 +2,8 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { ToolMessage } from "@langchain/core/messages";
 import { ChatOllama } from "@langchain/ollama";
 import { loadConfig } from "@src/config/config.js";
-import { createModel } from "@src/utils/model.js";
-import { flattenToolMessages } from "@src/utils/ollama-tool-messages.js";
+import { createModel } from "@src/utils/llm/model.js";
+import { flattenToolMessages } from "@src/utils/llm/ollama-tool-messages.js";
 import type { ConfigurableModel } from "langchain/chat_models/universal";
 import { describe, expect, it } from "vitest";
 
@@ -17,6 +17,8 @@ import { describe, expect, it } from "vitest";
 type ModelLike = {
 	temperature?: number;
 	numCtx?: number;
+	numPredict?: number;
+	think?: boolean;
 	params?: { temperature?: number };
 	model?: string;
 	clientConfig?: { baseURL?: string };
@@ -99,6 +101,44 @@ describe("createModel", () => {
 		)) as ModelLike;
 
 		expect(model.numCtx).toBeUndefined();
+	});
+
+	it("forwards the ollama output cap", async () => {
+		const model = (await client(
+			createModel(
+				loadConfig(
+					env({ MODEL_PROVIDER: "ollama", OLLAMA_NUM_PREDICT: "2048" }),
+				),
+			),
+		)) as ModelLike;
+
+		expect(model.numPredict).toBe(2_048);
+	});
+
+	it("caps output by default so one step cannot run away", async () => {
+		const model = (await client(
+			createModel(loadConfig(env({ MODEL_PROVIDER: "ollama" }))),
+		)) as ModelLike;
+
+		expect(model.numPredict).toBe(4_096);
+	});
+
+	it("disables ollama thinking by default", async () => {
+		const model = (await client(
+			createModel(loadConfig(env({ MODEL_PROVIDER: "ollama" }))),
+		)) as ModelLike;
+
+		expect(model.think).toBe(false);
+	});
+
+	it("forwards an explicit ollama thinking opt-in", async () => {
+		const model = (await client(
+			createModel(
+				loadConfig(env({ MODEL_PROVIDER: "ollama", OLLAMA_THINK: "true" })),
+			),
+		)) as ModelLike;
+
+		expect(model.think).toBe(true);
 	});
 
 	it("builds the provider the config names", async () => {

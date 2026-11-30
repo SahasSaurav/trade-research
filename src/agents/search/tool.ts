@@ -3,7 +3,7 @@ import type {
 	TavilySearchAPIRetrieverFields,
 } from "@langchain/tavily";
 import { TavilyExtract, TavilySearch } from "@langchain/tavily";
-import { createUrlCache, type UrlCache } from "@src/utils/url-cache.js";
+import { createUrlCache, type UrlCache } from "@src/utils/storage/url-cache.js";
 // Tavily declares its tool schema with zod v3, so the offset this tool adds has
 // to be built with the same copy or `.extend` rejects it. The rest of the repo
 // is on zod v4, which is why the import is explicit rather than bare.

@@ -7,7 +7,7 @@ import {
 import {
 	type ContextStore,
 	openContextStore,
-} from "@src/utils/context-store.js";
+} from "@src/utils/storage/context-store.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { removeTempDirs, tempDir } from "./helpers.js";

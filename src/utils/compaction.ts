@@ -1,4 +1,7 @@
-import type { ContextStore, HistoryEntry } from "@src/utils/context-store.js";
+import type {
+	ContextStore,
+	HistoryEntry,
+} from "@src/utils/storage/context-store.js";
 import type { BackendProtocolV2, FileInfo } from "deepagents";
 
 /**

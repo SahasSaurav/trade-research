@@ -1,7 +1,7 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { AppConfig } from "@src/config/config.js";
-import { OllamaTextTools } from "@src/utils/ollama-tool-messages.js";
-import { providerSetup } from "@src/utils/provider.js";
+import { OllamaTextTools } from "@src/utils/llm/ollama-tool-messages.js";
+import { providerSetup } from "@src/utils/llm/provider.js";
 import { initChatModel } from "langchain/chat_models/universal";
 
 /**
@@ -32,6 +32,8 @@ async function createModel(
 			model: name,
 			baseUrl: config.ollama.baseUrl,
 			numCtx: config.ollama.numCtx,
+			numPredict: config.ollama.numPredict,
+			think: config.ollama.think,
 			temperature: config.model.temperature,
 		});
 	}

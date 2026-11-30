@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { generateReport } from "@src/report/render.js";
-import { checkpointThreadId } from "@src/utils/context-store.js";
 import { errorMessage } from "@src/utils/errors.js";
+import { checkpointThreadId } from "@src/utils/storage/context-store.js";
 import type { GraphState } from "@src/workflows/state.js";
 import { createWorkflow } from "@src/workflows/workflow.js";
 

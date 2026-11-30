@@ -6,7 +6,7 @@ import {
 	checkpointThreadId,
 	openCheckpointSaver,
 	openContextStore,
-} from "@src/utils/context-store.js";
+} from "@src/utils/storage/context-store.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { removeTempDirs, tempDir } from "./helpers.js";

@@ -1,4 +1,4 @@
-import { createUrlCache } from "@src/utils/url-cache.js";
+import { createUrlCache } from "@src/utils/storage/url-cache.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**

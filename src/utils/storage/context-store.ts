@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import type { UrlCache } from "@src/utils/url-cache.js";
+import type { UrlCache } from "@src/utils/storage/url-cache.js";
 import Database from "better-sqlite3";
 
 /**

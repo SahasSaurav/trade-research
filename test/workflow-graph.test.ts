@@ -1,8 +1,8 @@
 import { join } from "node:path";
 
 import { START } from "@langchain/langgraph";
-import { openCheckpointSaver } from "@src/utils/context-store.js";
 import type { LogFields, RunLogger } from "@src/utils/logger.js";
+import { openCheckpointSaver } from "@src/utils/storage/context-store.js";
 import type { GraphAgents } from "@src/workflows/graph.js";
 import { createGraph } from "@src/workflows/graph.js";
 import type { AgentTypeConfig, ReactAgent } from "langchain";
@@ -226,7 +226,7 @@ describe("workflow graph", () => {
 		expect(targets("decisionAgent")).toEqual(["summaryAgent"]);
 	});
 
-	it("runs ticker validation before starting parallel research branches", async () => {
+	it("runs ticker validation before any research agent", async () => {
 		const { agents } = buildAgents();
 
 		const graph = createGraph(agents);
@@ -240,6 +240,46 @@ describe("workflow graph", () => {
 		// called tickerValidation, and LangGraph rejects a node that shares a
 		// name with a channel. See the node/channel collision test below.
 		expect(startTargets).toEqual(["tickerCheck"]);
+	});
+
+	it("chains the research agents one after another", async () => {
+		const { agents } = buildAgents();
+		const edges = await createGraph(agents).getGraph();
+		const targets = (source: string) =>
+			edges.edges
+				.filter((edge) => edge.source === source)
+				.map((edge) => edge.target);
+
+		expect(targets("tickerCheck")).toContain("financialsAgent");
+		expect(targets("financialsAgent")).toEqual(["analystAgent"]);
+		expect(targets("analystAgent")).toEqual(["sentimentAgent"]);
+		expect(targets("sentimentAgent")).toEqual(["marketAgent"]);
+		expect(targets("marketAgent")).toEqual(["dataValidation"]);
+	});
+
+	it("does not leak the outer recursion limit into an agent", async () => {
+		// A deep agent carries its own, much higher limit. The outer graph's
+		// 25 steps must not cap it when config is passed through the node.
+		const { agents } = buildAgents();
+		let seen: unknown;
+		agents.financials = {
+			invoke: async (_input: unknown, config: unknown) => {
+				seen = config;
+				return { structuredResponse: goodFinancials };
+			},
+		} as unknown as GraphAgents["financials"];
+
+		await createGraph(agents).invoke(
+			{ ticker: "AAPL" },
+			{
+				configurable: { thread_id: `limit-${Math.random()}` },
+				recursionLimit: 25,
+			},
+		);
+
+		expect(
+			(seen as { recursionLimit?: number }).recursionLimit,
+		).toBeUndefined();
 	});
 
 	it("never names a node after a state channel", () => {
@@ -516,7 +556,7 @@ describe("step logging", () => {
 		};
 	}
 
-	it("reports every node boundary and both routing decisions", async () => {
+	it("reports every node boundary and the validation routing decision", async () => {
 		const { agents } = buildAgents();
 		const { logger, lines } = recordingLogger();
 
@@ -559,6 +599,37 @@ describe("step logging", () => {
 			},
 		});
 
+		// Each completion carries the artifact that step produced, so a run can
+		// be inspected from the log stream without a second pass over the graph.
+		const artifacts: Record<string, string> = {
+			financialsAgent: "financials",
+			analystAgent: "analyst",
+			sentimentAgent: "sentiment",
+			marketAgent: "market",
+			debateAgent: "debate",
+			decisionAgent: "decision",
+			summaryAgent: "summary",
+		};
+		for (const [step, key] of Object.entries(artifacts)) {
+			const line = lines.find(
+				(entry) => entry.fields.event === "done" && entry.fields.step === step,
+			);
+			expect(line?.fields.result).toHaveProperty(key);
+		}
+
+		// The debate node logs the two cases the orchestrator delegated to.
+		const debateCases = lines.filter(
+			(line) =>
+				line.fields.step === "debateAgent" &&
+				line.fields.event === "subagent_done",
+		);
+		expect(debateCases.map((line) => line.fields.subagent)).toEqual([
+			"bull",
+			"bear",
+		]);
+		expect(debateCases[0]?.fields.result).toEqual({ thesis: "bull" });
+		expect(debateCases[1]?.fields.result).toEqual({ thesis: "bear" });
+
 		const start = lines.find(
 			(line) =>
 				line.fields.event === "start" && line.fields.step === "financialsAgent",
@@ -573,6 +644,17 @@ describe("step logging", () => {
 			message: "Routing AAPL from Artifact validation to Bull/bear debate",
 			fields: { to: "debateAgent" },
 		});
+
+		// tickerCheck has only one onward path, so the next step's `start` is
+		// enough; a separate route line there would duplicate the handoff.
+		expect(lines).not.toContainEqual(
+			expect.objectContaining({
+				fields: expect.objectContaining({
+					event: "route",
+					step: "tickerCheck",
+				}),
+			}),
+		);
 	});
 
 	it("logs a failed step before rethrowing", async () => {

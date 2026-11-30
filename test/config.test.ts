@@ -429,6 +429,47 @@ describe("loadConfig ollama numCtx", () => {
 	});
 });
 
+describe("loadConfig ollama numPredict", () => {
+	it("caps output at 4096 tokens by default", () => {
+		expect(loadConfig(env()).ollama.numPredict).toBe(4_096);
+	});
+
+	it("reads an explicit output cap", () => {
+		expect(
+			loadConfig(env({ OLLAMA_NUM_PREDICT: "1024" })).ollama.numPredict,
+		).toBe(1_024);
+	});
+
+	it.each([
+		["zero", "0"],
+		["negative", "-1"],
+		["fractional", "1024.5"],
+		["non-numeric", "many"],
+	])("rejects a %s output cap", (_label, value) => {
+		expect(() => loadConfig(env({ OLLAMA_NUM_PREDICT: value }))).toThrow(
+			ConfigError,
+		);
+	});
+});
+
+describe("loadConfig ollama think", () => {
+	it("disables thinking by default so tool calls are not starved", () => {
+		expect(loadConfig(env()).ollama.think).toBe(false);
+	});
+
+	it("reads an explicit opt-in", () => {
+		expect(loadConfig(env({ OLLAMA_THINK: "true" })).ollama.think).toBe(true);
+	});
+
+	it("accepts an explicit opt-out", () => {
+		expect(loadConfig(env({ OLLAMA_THINK: "false" })).ollama.think).toBe(false);
+	});
+
+	it("rejects anything other than true or false", () => {
+		expect(() => loadConfig(env({ OLLAMA_THINK: "yes" }))).toThrow(ConfigError);
+	});
+});
+
 describe("loadConfig logging", () => {
 	it("defaults to info step logs", () => {
 		expect(loadConfig(env()).logging).toEqual({ level: "info" });

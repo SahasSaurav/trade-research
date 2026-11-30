@@ -26,7 +26,7 @@ describe("run logger", () => {
 		expect(logger.runId).toBe("run-1");
 		expect(lines).toHaveLength(1);
 		expect(JSON.parse(lines[0]!)).toMatchObject({
-			level: 30,
+			level: "info",
 			runId: "run-1",
 			msg: "financialsAgent done",
 			step: "financialsAgent",
@@ -45,7 +45,7 @@ describe("run logger", () => {
 
 		expect(lines).toHaveLength(1);
 		expect(JSON.parse(lines[0]!)).toMatchObject({
-			level: 40,
+			level: "warn",
 			msg: "shown",
 			reason: "store",
 		});

@@ -70,6 +70,20 @@ const AppConfigSchema = z.object({
 		 * whether a 12B model stays resident in unified memory.
 		 */
 		numCtx: z.coerce.number().int().min(1).optional(),
+		/**
+		 * Per-call output ceiling. A deep agent can otherwise generate until the
+		 * server drops the request; this is a token cap, not a time limit.
+		 */
+		numPredict: z.coerce.number().int().min(1).default(4_096),
+		/**
+		 * gemma4 reasons before answering by default: its reasoning eats the
+		 * generation budget and starves tool calls, so structured responses come
+		 * back undefined. Off by default; a model that needs it can opt in.
+		 */
+		think: z
+			.enum(["true", "false"])
+			.default("false")
+			.transform((value) => value === "true"),
 	}),
 	tavily: z.object({
 		apiKey: z.string().min(1),
@@ -168,6 +182,8 @@ function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 		ollama: {
 			baseUrl: env.OLLAMA_BASE_URL,
 			numCtx: env.OLLAMA_NUM_CTX,
+			numPredict: env.OLLAMA_NUM_PREDICT,
+			think: env.OLLAMA_THINK,
 		},
 		tavily: {
 			apiKey: env.TAVILY_API_KEY,

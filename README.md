@@ -99,16 +99,60 @@ docker run --rm \
   trade-research
 ```
 
-Multi-stage `node:26-alpine` image (deps → build → prod-deps → runtime). The runtime
-stage installs production dependencies only — no compiler, no test tooling — and runs
+Multi-stage `node:26-alpine` image (deps → build → prod-deps → dev → runtime). The
+runtime stage installs production dependencies only — no compiler, no test tooling —
+and runs
 the compiled `dist/src/index.js` on plain Node. It writes nothing to disk by default,
 so there is no volume and no port. Run it as a scheduled job (Cloud Run Job / ECS
 RunTask / K8s Job / cron).
 
 To keep the context store (and resume a crashed job), mount a writable volume and
 point `CONTEXT_DB_PATH` at it, e.g. `-v tr-state:/data -e
-CONTEXT_DB_PATH=/data/context.db`. `better-sqlite3` ships musl prebuilds, so the
-alpine image needs no build tooling for it.
+CONTEXT_DB_PATH=/data/context.db`. `better-sqlite3` has no prebuilt binary for this
+Node/musl combo, so the dependency stages install `python3 make g++` to compile it;
+the toolchain never reaches the runtime image.
+
+The runtime stage declares `ENTRYPOINT ["node", "dist/src/index.js"]` rather than
+`CMD`, so `docker run trade-research <args>` appends args to the job instead of
+replacing it.
+
+### Docker Compose
+
+[`compose.yaml`](compose.yaml) has two services:
+
+| Service | Image           | What it does                                          |
+| ------- | --------------- | ----------------------------------------------------- |
+| `trade` | runtime         | Run the compiled pipeline once (the default service). |
+| `dev`   | dev (tsx watch) | Re-run on save against the bind-mounted source.       |
+
+Run the agent in Docker:
+
+```bash
+cp .env.example .env # once; injected into the container by Compose
+docker compose run --rm --build trade
+```
+
+`trade` has no profile — it is the default, so `--profile trade` is not needed.
+It builds the production image, injects `.env`, and keeps the context store on the
+`tr-state` volume mounted at `/data`, so a rerun can resume a crashed job.
+It is a one-shot job — no port, no server — and its output streams to the
+terminal. `docker compose run --rm trade` discards the container afterwards;
+`docker compose down -v` also drops the context-store volume.
+
+Hot reload while developing:
+
+```bash
+docker compose --profile dev up --build
+# edit a file under src/ — tsx re-runs the pipeline in the container
+docker compose --profile dev down
+```
+
+`dev` is behind a profile so plain `docker compose up` runs the job, not the
+watcher. It sets `OLLAMA_BASE_URL=http://host.docker.internal:11434` (because
+`localhost` in the container is the container) and `CHOKIDAR_USEPOLLING=true`
+(because Docker Desktop can drop file events on bind mounts). Hosted providers
+ignore the Ollama URL. After changing dependencies, refresh the `node_modules`
+volume with `docker compose --profile dev up --build --renew-anon-volumes`.
 
 ## Limitations
 

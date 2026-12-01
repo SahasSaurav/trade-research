@@ -1,0 +1,59 @@
+# Two ways to run the pipeline in Docker:
+#   trade — the compiled production image, run once (the default service)
+#   dev   — bind-mounted sources under tsx watch, re-running on every save
+# This is a one-shot CLI: neither service listens on a port, and output streams to
+# the terminal.
+services:
+  trade:
+    build:
+      context: .
+      target: runtime
+    image: trade-research
+    init: true
+    restart: "no"
+    # The runtime image has no .env baked in, so inject it here. The app reads the
+    # same values from the environment through loadConfig.
+    env_file: .env
+    environment:
+      # `localhost` inside the container is the container, not the host's Ollama.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      # Keep the context store on a named volume, so a rerun can resume a crashed
+      # job instead of re-paying every finished node.
+      CONTEXT_DB_PATH: /data/context.db
+    extra_hosts:
+      # Automatic on Docker Desktop; this adds the same hostname on Linux.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - tr-state:/data
+
+  dev:
+    build:
+      context: .
+      target: dev
+    # Default `docker compose up` runs the job, not the watcher. Opt in with
+    # `docker compose --profile dev up --build`.
+    profiles: ["dev"]
+    init: true
+    # `.env` comes in with the bind mount and is read by dotenv.
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      # Docker Desktop does not always forward file events into a bind mount;
+      # polling makes tsx see every save.
+      CHOKIDAR_USEPOLLING: "true"
+      CONTEXT_DB_PATH: /data/context.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # HMR: edit on the host, run in the container.
+      - .:/app
+      # Keep the image's dependencies (and its musl native builds) from being
+      # hidden by the bind mount. Anonymous so `--renew-anon-volumes` refreshes
+      # them after a dependency change.
+      - /app/node_modules
+      # Separate from the job's store, so a dev run never resumes or overwrites a
+      # production run's checkpoints.
+      - dev-state:/data
+
+volumes:
+  tr-state: {}
+  dev-state: {}

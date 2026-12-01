@@ -25,6 +25,10 @@ npm-debug.log*
 # Container files themselves and docs are irrelevant to the build.
 Dockerfile
 .dockerignore
+compose.yaml
+compose.yml
+docker-compose.yaml
+docker-compose.yml
 *.md
 .vscode
 .idea
